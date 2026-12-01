@@ -1098,6 +1098,91 @@ const Music = (() => {
     A.toast(t.liked ? "Added to Liked songs" : "Removed from Liked songs");
   }
 
+  // ---------- Share a song card ----------
+  // A picture of the song (cover, title, artist, and the lyric line playing now) to share or save
+
+  function loadImg(src) {
+    return new Promise((res) => {
+      if (!src) return res(null);
+      const img = new Image();
+      if (!/^(blob|data):/.test(src)) img.crossOrigin = "anonymous";
+      img.onload = () => res(img);
+      img.onerror = () => res(null);
+      img.src = src;
+    });
+  }
+  function wrapLines(ctx, text, max, maxLines) {
+    const out = [];
+    let line = "";
+    for (const w of text.split(/\s+/)) {
+      const tryLine = line ? line + " " + w : w;
+      if (ctx.measureText(tryLine).width > max && line) { out.push(line); line = w; } else line = tryLine;
+      if (out.length === maxLines) break;
+    }
+    if (out.length < maxLines && line) out.push(line);
+    if (out.length === maxLines && ctx.measureText(out[maxLines - 1]).width > max) out[maxLines - 1] = out[maxLines - 1].slice(0, -2) + "…";
+    return out;
+  }
+  async function shareCard(t) {
+    const W = 1080, H = 1350;
+    const c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const ctx = c.getContext("2d");
+    let img = await loadImg(artOf(t));
+    // A cover whose site doesn't allow reuse would block the card: leave it out
+    if (img) { try { const tc = document.createElement("canvas"); tc.width = tc.height = 1; tc.getContext("2d").drawImage(img, 0, 0, 1, 1); tc.toDataURL(); } catch (e) { img = null; } }
+    let h = 0;
+    for (const ch of t.album || t.title || "") h = (h * 31 + ch.charCodeAt(0)) | 0;
+    const hue = Math.abs(h) % 360;
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "hsl(" + hue + " 45% 28%)"); g.addColorStop(1, "hsl(" + ((hue + 40) % 360) + " 50% 12%)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    if (img) {
+      // The cover, blurred and darkened, as the background
+      ctx.save(); ctx.filter = "blur(60px) brightness(.55)"; ctx.drawImage(img, -200, -200, W + 400, H + 400); ctx.restore();
+    }
+    const S = 760, x = (W - S) / 2, y = 130;
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,.45)"; ctx.shadowBlur = 60; ctx.shadowOffsetY = 20;
+    ctx.beginPath(); ctx.roundRect(x, y, S, S, 36); ctx.fillStyle = "hsl(" + hue + " 40% 40%)"; ctx.fill();
+    ctx.restore();
+    ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, S, S, 36); ctx.clip();
+    if (img) ctx.drawImage(img, x, y, S, S);
+    else { ctx.fillStyle = "rgba(255,255,255,.85)"; ctx.font = "700 300px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("♪", W / 2, y + S / 2); }
+    ctx.restore();
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    let ty = y + S + 100;
+    ctx.fillStyle = "#fff"; ctx.font = "700 60px Inter, system-ui, sans-serif";
+    for (const l of wrapLines(ctx, t.title || "Unknown song", S, 2)) { ctx.fillText(l, x, ty); ty += 70; }
+    ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.font = "500 42px Inter, system-ui, sans-serif";
+    ctx.fillText(wrapLines(ctx, [t.artist, t.album].filter(Boolean).join(" · ") || "", S, 1)[0] || "", x, ty); ty += 64;
+    // The lyric line playing now (or the song's first line)
+    let line = "";
+    if (cur() === t && M.lrc && M.lrcAt >= 0) line = (M.lrc[M.lrcAt] || {}).txt || "";
+    if (!line && t.lyrics && t.lyrics.plain) line = t.lyrics.plain.split(/\n/).map(s => s.trim()).find(Boolean) || "";
+    if (line && ty < H - 120) {
+      ctx.fillStyle = "#fff"; ctx.font = "italic 500 40px Georgia, serif";
+      for (const l of wrapLines(ctx, "“" + line + "”", S, Math.max(1, Math.floor((H - 90 - ty) / 52)))) { ctx.fillText(l, x, ty); ty += 52; }
+    }
+    ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = "600 30px Inter, system-ui, sans-serif"; ctx.textAlign = "right";
+    ctx.fillText("BT Feeder", x + S, H - 60);
+    let url;
+    try { url = c.toDataURL("image/png"); } catch (e) { return A.toast("Couldn't make the card"); }
+    const text = (t.title || "") + (t.artist ? " · " + t.artist : "");
+    const name = ((t.artist ? t.artist + " - " : "") + (t.title || "song")).replace(/[\\/:*?"<>|]+/g, "").slice(0, 80) + ".png";
+    const app = window.ReaderApp;
+    if (app && app.shareImage) { try { app.shareImage(url.split(",")[1], text); return; } catch (e) { /* below */ } }
+    try {
+      const blob = await (await fetch(url)).blob();
+      const file = new File([blob], name, { type: "image/png" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) return await navigator.share({ files: [file], text });
+    } catch (e) { if (e && e.name === "AbortError") return; }
+    const a = document.createElement("a");
+    a.href = url; a.download = name;
+    document.body.append(a); a.click(); a.remove();
+    A.toast("Song card saved");
+  }
+
   // ---------- Menus ----------
 
   function menu(title, sub, items) {
@@ -1132,6 +1217,8 @@ const Music = (() => {
       t.album ? { label: "Go to album", fn: () => goAlbum(t) } : null,
       { label: "Go to artist", fn: () => goArtist(mainArtist(t)) },
       { label: "Song info", fn: () => songInfoDialog(t) },
+      { label: "Share a song card", fn: () => shareCard(t) },
+      cur() === t && A.sleepMenu ? { label: "Sleep timer · " + A.sleepLabel(), fn: () => setTimeout(A.sleepMenu, 0) } : null,
       { label: "Identify song…", fn: () => identify(t) },
       isTg(t.id) ? { label: "Delete this song", danger: true, fn: () => deleteTg(t) } : null
     ]);
@@ -1355,7 +1442,8 @@ const Music = (() => {
 
   audio.addEventListener("play", () => { M.playing = true; M.errors = 0; barUi(); nowUi(); A.tellApp(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; });
   audio.addEventListener("pause", () => { M.playing = false; barUi(); nowUi(); A.tellApp(); save(); if ("mediaSession" in navigator && M.sessionOn) navigator.mediaSession.playbackState = "paused"; });
-  audio.addEventListener("ended", () => next(true));
+  // The sleep timer can stop at the end of this song
+  audio.addEventListener("ended", () => { if (A.sleepAtEnd && A.sleepAtEnd()) return; next(true); });
   audio.addEventListener("loadedmetadata", () => {
     const t = cur();
     if (t && isFinite(audio.duration) && audio.duration > 0 && Math.abs((t.dur || 0) - audio.duration) > 1) { t.dur = audio.duration; save(); }

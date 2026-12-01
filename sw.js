@@ -3,7 +3,7 @@
 // files (__music/, served by the Android app from your music folder) are left to the app.
 // Paths are relative to where Reader is served (its own site's root, or /reader/ on another site).
 // Bump VERSION whenever any file below changes, so devices pick up the new copy.
-const VERSION = "reader-v68";
+const VERSION = "reader-v69";
 const SHELL = ["./", "index.html", "style.css", "js/parse.js", "js/store.js", "js/app.js", "js/account.js", "js/music.js", "js/config.js", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {
@@ -26,4 +26,15 @@ self.addEventListener("fetch", (e) => {
       return res;
     }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match("./")))
   );
+});
+
+// A tapped post alert: bring BT Feeder up and open the post
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const open = (e.notification.data && e.notification.data.open) || "";
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(list => {
+    const c = list.find(w => new URL(w.url).pathname.startsWith(new URL(self.registration.scope).pathname));
+    if (c) { c.postMessage({ open }); return c.focus(); }
+    return self.clients.openWindow(self.registration.scope + (open ? "?open=" + encodeURIComponent(open) : ""));
+  }));
 });

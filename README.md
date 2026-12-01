@@ -52,6 +52,52 @@ the people button at the left of the top bar.
 - **Groups**: give a feed a group in the Follow or Edit dialog. Groups appear in the sidebar (fold open/closed, unread
   count, ⋯ to rename or remove) and each has its own timeline. OPML export / import keeps groups as folders.
 
+### Reading tools
+
+- **Full article:** many feeds only send a summary. "Load the full article" (under the title, in ⋯, or `f`) fetches the
+  page through the feed fetcher and keeps just the article, using Mozilla's Readability (`js/vendor/readability.js`,
+  Apache-2.0, loaded the first time it's needed). The result is kept with the post. A feed can be set to "Always load
+  the full article" in its Edit dialog.
+- **Read later** (bookmark on a post, in the open post's bar, or `b`): its own list in the menu and in Settings →
+  Favourites, newest saved first. Saved posts are never pruned.
+- **Listen** (speaker in the open post's bar, or `l`): reads the post aloud with the device's voice (Android's
+  text-to-speech in the app, the browser's speech elsewhere). Stops when you leave the post.
+- **Translate** (⋯ or `t`): each paragraph through Google Translate into your device's language, straight from the
+  device (the fetcher if that fails). "Show original" puts it back.
+- **Text size and font** (⋯, or Settings → Reading): five sizes, serif or sans-serif, for open posts.
+
+### Keeping up
+
+- **Today** (menu, or Settings → Reading): a digest of the last 24 hours, at most 3 posts per feed, grouped by group.
+- **Post alerts** (Settings → Alerts and feeds, or a feed's Edit dialog): a notification when chosen feeds post. In the
+  Android app a background check (about every 15 minutes, `AlertJob.java`) fetches those feeds through the fetcher,
+  even with the app closed; tapping the alert opens the feed. In a browser, alerts come while BT Feeder is open
+  (a background tab counts), checking those feeds every 15 minutes.
+- **Snooze** a feed for a day, 3 days, a week or a month (its Edit dialog): its posts stay off your timelines (still on
+  its own page) until then. Snoozed feeds show a "z" in the sidebar.
+- **Feed health** (Settings → Alerts and feeds): feeds that fail to load or haven't posted in two months, with
+  Unfollow.
+
+### Finding and organising
+
+- **Suggested feeds** by topic in the Follow dialog, and "More like this" on a feed's page when it's one of them.
+- **Follow from anywhere:** share a link to BT Feeder (Android's Share menu, or the installed web app's share target),
+  or open `?follow=<address>`; the Follow dialog opens with it.
+- **Saved searches:** search, then "Save this search". Each one is a timeline in the menu (words separated by commas
+  match any of them), with an unread count; ⋯ renames, edits or removes it.
+- **Notes and tags on starred posts** (⋯ → note and tags): shown under the post, searchable, and synced with the star.
+  Starred has a chip per tag.
+
+### Player extras
+
+- **Up next** for podcasts: ≡+ on an episode queues it; the queue shows at the top of Podcasts (reorder, remove) and
+  plays on when an episode ends.
+- **Sleep timer** (⋯ in the player bar, Settings, or a song's menu): 5 to 90 minutes, or the end of the episode / song.
+- **Skip silence** (⋯ in the player bar, or Settings): quiet stretches play at 3× while episodes play as audio
+  (YouTube fallback set). It needs the Invidious server to allow it (CORS); otherwise the episode plays normally.
+- **Song cards** (a song's ⋯ → Share a song card): a picture with the cover, title, artist and the lyric line playing,
+  for Android's Share menu or the browser's.
+
 ## Accounts and sync (optional)
 
 Signed out, BT Feeder keeps everything on the device, as always. With a Firebase project set in `js/config.js`,

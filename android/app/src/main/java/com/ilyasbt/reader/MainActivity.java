@@ -15,6 +15,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.util.Base64;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.provider.MediaStore;
@@ -85,6 +88,11 @@ public class MainActivity extends ComponentActivity {
     private View fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
     private boolean askedForNotifications = false;
+    /** BT Feeder is on screen (post alerts wait while it is) */
+    static volatile boolean inFront = false;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private String ttsText, ttsLang;
 
     // The running screen, so the notification's buttons can reach the page's player
     private static WeakReference<MainActivity> current = new WeakReference<>(null);
@@ -124,12 +132,73 @@ public class MainActivity extends ComponentActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        inFront = true;
         // Back from Android's "allow installs" screen
         if (installAfterPermission) {
             installAfterPermission = false;
             if (getPackageManager().canRequestPackageInstalls()) startUpdate();
             else updateStatus("cancelled", "");
         }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        inFront = false;
+        AlertJob.prefs(this).edit().putLong("leftAt", System.currentTimeMillis()).apply();
+    }
+
+    // ---------- Opened from Android's Share menu, or from a post alert ----------
+
+    /** An address shared to BT Feeder (Share → BT Feeder), or null */
+    private static String sharedText(Intent i) {
+        if (i == null || !Intent.ACTION_SEND.equals(i.getAction())) return null;
+        String t = i.getStringExtra(Intent.EXTRA_TEXT);
+        if (t == null) t = i.getStringExtra(Intent.EXTRA_SUBJECT);
+        return t == null || t.trim().isEmpty() ? null : t.trim();
+    }
+
+    private static String startUrl(Intent i) {
+        String shared = sharedText(i);
+        if (shared != null) return HOME + "?follow=" + Uri.encode(shared);
+        String open = i == null ? null : i.getStringExtra("open");
+        if (open != null) return HOME + "?open=" + Uri.encode(open);
+        return HOME;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String shared = sharedText(intent);
+        String open = intent.getStringExtra("open");
+        if (shared != null) web.evaluateJavascript("window.ReaderFollow && window.ReaderFollow(" + JSONObject.quote(shared) + ")", null);
+        else if (open != null) web.evaluateJavascript("window.ReaderOpen && window.ReaderOpen(" + JSONObject.quote(open) + ")", null);
+    }
+
+    // ---------- Reading posts aloud (Android's text-to-speech) ----------
+
+    private void speakNow(String text, String lang) {
+        if (lang != null && !lang.isEmpty()) tts.setLanguage(Locale.forLanguageTag(lang));
+        else tts.setLanguage(Locale.getDefault());
+        // In pieces Android accepts, ending on a line or sentence where possible
+        int max = Math.min(3000, TextToSpeech.getMaxSpeechInputLength() - 10);
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        String rest = text;
+        while (rest.length() > max) {
+            int cut = rest.lastIndexOf('\n', max);
+            if (cut < max / 2) cut = rest.lastIndexOf(". ", max) + 1;
+            if (cut < max / 2) cut = max;
+            parts.add(rest.substring(0, cut));
+            rest = rest.substring(cut);
+        }
+        parts.add(rest);
+        for (int k = 0; k < parts.size(); k++)
+            tts.speak(parts.get(k), k == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, k == parts.size() - 1 ? "end" : "part" + k);
+    }
+
+    private void speechDone() {
+        runOnUiThread(() -> web.evaluateJavascript("window.ReaderSpeak && window.ReaderSpeak.done()", null));
     }
 
     /** A notification / headphone button: tell Reader's podcast player (window.ReaderPod in app.js) */
@@ -418,7 +487,8 @@ public class MainActivity extends ComponentActivity {
         });
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
-        else web.loadUrl(HOME);
+        else web.loadUrl(startUrl(getIntent()));
+        AlertJob.schedule(this);
     }
 
     @Override
@@ -431,6 +501,7 @@ public class MainActivity extends ComponentActivity {
     @Override
     protected void onDestroy() {
         stopService(new Intent(this, PlaybackService.class));
+        if (tts != null) tts.shutdown();
         io.shutdown();
         web.destroy();
         super.onDestroy();
@@ -627,6 +698,73 @@ public class MainActivity extends ComponentActivity {
             Uri old = musicTree();
             if (old != null) releaseFolder(old);
             prefs().edit().remove("musicTree").apply();
+        }
+
+        /** Post alerts: the feeds to watch, as JSON [{ id, url, title }] */
+        @JavascriptInterface
+        public void setAlerts(String json) {
+            AlertJob.prefs(MainActivity.this).edit().putString("alerts", json == null ? "[]" : json).apply();
+            AlertJob.schedule(MainActivity.this);
+            boolean any = json != null && json.length() > 2;
+            runOnUiThread(() -> {
+                if (any && Build.VERSION.SDK_INT >= 33 && !askedForNotifications
+                        && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    askedForNotifications = true;
+                    askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS);
+                }
+            });
+        }
+
+        /** Read a post aloud; window.ReaderSpeak.done() when it's finished */
+        @JavascriptInterface
+        public void speak(String text, String lang) {
+            runOnUiThread(() -> {
+                ttsText = text; ttsLang = lang;
+                if (tts == null) {
+                    tts = new TextToSpeech(MainActivity.this, status -> {
+                        ttsReady = status == TextToSpeech.SUCCESS;
+                        if (!ttsReady) { speechDone(); return; }
+                        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                            @Override public void onStart(String id) { }
+                            @Override public void onDone(String id) { if ("end".equals(id)) speechDone(); }
+                            @Override public void onError(String id) { speechDone(); }
+                        });
+                        if (ttsText != null) speakNow(ttsText, ttsLang);
+                    });
+                } else if (ttsReady) speakNow(text, lang);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopSpeaking() {
+            runOnUiThread(() -> { ttsText = null; if (tts != null) tts.stop(); });
+        }
+
+        /** Share a picture made by the page (a song card): saved to Pictures/BT Feeder, then Android's Share menu */
+        @JavascriptInterface
+        public void shareImage(String base64, String text) {
+            io.execute(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT < 29) throw new IllegalStateException("needs Android 10");
+                    byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, "bt-feeder-" + System.currentTimeMillis() + ".png");
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/BT Feeder");
+                    Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) throw new IllegalStateException("no uri");
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) throw new IllegalStateException("no stream");
+                        out.write(bytes);
+                    }
+                    Intent send = new Intent(Intent.ACTION_SEND).setType("image/png")
+                            .putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_TEXT, text)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    runOnUiThread(() -> startActivity(Intent.createChooser(send, "Share song")));
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, Build.VERSION.SDK_INT < 29 ? "Sharing song cards needs Android 10 or newer" : "Couldn't share the card", Toast.LENGTH_SHORT).show());
+                }
+            });
         }
 
         /** Older pages: playing = shown, stopped = removed */
