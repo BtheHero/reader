@@ -2691,6 +2691,11 @@
     const click = (id) => () => $(id).click();
     const acc = $("account-btn");
     if (!acc.hidden) section("Account", [row(acc.querySelector(".acc-label").textContent, acc.querySelector(".acc-sub").textContent, { go: click("account-btn") })]);
+    const starredN = counts().starred, likedN = Music.likedCount();
+    section("Favourites", [
+      row("Starred posts", "Posts you starred, kept even after their feed drops them", { value: String(starredN), go: () => selectView("starred") }),
+      row("Liked songs", "Songs you liked in Music", { value: String(likedN), go: () => { Music.openTab("liked"); selectView("music"); } })
+    ]);
     section("Appearance", [
       row("Theme", "Follow the system, or always light or dark", { value: settingValue("theme-btn"), go: click("theme-btn") }),
       row("Previews", "Show the start of each post's text under its title", { toggle: onOff(settingValue("previews-btn")), go: click("previews-btn") }),

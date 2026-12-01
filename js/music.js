@@ -2230,6 +2230,8 @@ const Music = (() => {
       return false;
     },
     leave() { M.stack = []; },
+    likedCount: () => songs().filter(t => t.liked).length,
+    openTab(tab) { M.tab = tab; M.stack = []; if (M.query) { M.query = ""; $("m-q").value = ""; $("m-searchbox").hidden = true; } },
     nowPlaying() { const t = cur(); return t && M.url && !$("m-bar").hidden ? { id: t.id, title: t.title, sub: t.artist || "", playing: M.playing } : null; },
     toggle, next: () => next(), prev, pause: () => { pause(); pvStop(); }, stop: () => { stop(); pvStop(); },
     shuffleAll() { const ids = songs().map(t => t.id); if (!ids.length) return chooseFolder(); playList(ids, -1, true); },
