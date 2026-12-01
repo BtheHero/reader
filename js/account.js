@@ -117,7 +117,7 @@ const Account = (() => {
 
   // ---------- Sync ----------
 
-  const SYNC_FEED_FIELDS = ["id", "url", "title", "siteUrl", "icon", "group", "filters", "customTitle", "x", "added", "podcast", "podMin", "groupOnly", "priority"];
+  const SYNC_FEED_FIELDS = ["id", "url", "title", "siteUrl", "icon", "group", "filters", "customTitle", "x", "added", "podcast", "podMin", "groupOnly", "priority", "notify", "fullText", "snoozeUntil"];
   const cleanFeed = (f) => Object.fromEntries(SYNC_FEED_FIELDS.filter(k => f[k] !== undefined).map(k => [k, f[k]]));
   const LOCAL_SETTINGS = ["v"];      // stay per device
   const cleanSettings = (s) => Object.fromEntries(Object.entries(s).filter(([k, v]) => !LOCAL_SETTINGS.includes(k) && v !== undefined));
@@ -319,7 +319,7 @@ const Account = (() => {
     if (!it.star) return fb.deleteDoc(ref);
     // The post's content travels with it (capped, Firestore documents hold up to 1 MB)
     const data = { key: it.key, feedId: it.feedId, id: it.id || "", title: it.title || "", link: it.link || "", date: it.date || 0, author: it.author || "",
-      html: (it.html || "").slice(0, 200000), image: it.image || "", video: it.video || null, starredAt: Date.now() };
+      html: (it.html || "").slice(0, 200000), image: it.image || "", video: it.video || null, note: it.note || "", tags: it.tags || [], starredAt: it.starredAt || Date.now() };
     return fb.setDoc(ref, data);
   }
 

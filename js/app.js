@@ -245,10 +245,15 @@
     if (S.settings.ytKey && yt.length) refresh(yt);
   };
 
+  // What a post keeps when its feed sends it again: read later, notes and tags, the full article fetched for it
+  const ITEM_KEEP = ["later", "laterAt", "note", "tags", "full", "fullFrom"];
+
   // Merge freshly parsed articles into a feed. Returns how many are new.
   function merge(feed, parsed) {
     const now = Date.now(), changed = [];
     let added = 0;
+    // Alerts: new posts of a feed you get alerts for (not on its first fetch, when everything is new)
+    const alerting = feed.notify && [...S.items.values()].some(i => i.feedId === feed.id);
     parsed.items.forEach((p, i) => {
       if (!p.id && !p.link) return;
       const key = feed.id + "|" + (p.id || p.link);
@@ -261,8 +266,9 @@
       const it = { key, feedId: feed.id, id: p.id, title: p.title, link: p.link, date, author: p.author, html: p.html, image: p.image, video: p.video || null,
         read: old ? old.read : false, readAt: old ? old.readAt || 0 : 0, star: old ? old.star : false, seen: old ? old.seen : now,
         pos: old ? old.pos || 0 : 0, dur: old ? old.dur || 0 : 0, watched: old ? !!old.watched : false, quote: p.quote || null };
+      if (old) for (const k of ITEM_KEEP) if (old[k] != null) it[k] = old[k];
       if (old && old.ytDur != null) { it.ytDur = old.ytDur; it.ytLive = old.ytLive; it.ytState = old.ytState; it.ytChecked = old.ytChecked; }
-      if (!old) { added++; if (S.newKeys) S.newKeys.add(key); }
+      if (!old) { added++; if (S.newKeys) S.newKeys.add(key); if (alerting) Alerts.queue.push(key); }
       if (!old || old.title !== it.title || old.html !== it.html || old.date !== it.date || old.image !== it.image || JSON.stringify(old.video || null) !== JSON.stringify(it.video) || JSON.stringify(old.quote || null) !== JSON.stringify(it.quote)) {
         S.items.set(key, it); changed.push(it);
       }
@@ -276,7 +282,7 @@
 
   function prune(feedId) {
     const list = [...S.items.values()].filter(i => i.feedId === feedId).sort((a, b) => b.date - a.date);
-    const drop = list.slice(KEEP_PER_FEED).filter(i => !i.star).map(i => i.key);
+    const drop = list.slice(KEEP_PER_FEED).filter(i => !i.star && !i.later).map(i => i.key);
     drop.forEach(k => S.items.delete(k));
     Store.deleteItems(drop);
   }
@@ -397,6 +403,7 @@
     } finally {
       S.refreshing = false;
       podDurations();
+      Alerts.flush();
     }
   }
 
@@ -658,7 +665,8 @@
   // ---------- Rendering ----------
 
   function counts() {
-    const c = { all: 0, videos: 0, podcasts: 0, starred: 0, feeds: {}, groups: {}, hidden: {} };
+    const c = { all: 0, videos: 0, podcasts: 0, starred: 0, later: 0, today: 0, feeds: {}, groups: {}, hidden: {}, smart: {} };
+    const smart = smartTests(), dayAgo = Date.now() - 86400000;
     const hide = hider();
     const groupOf = new Map(S.feeds.map(f => [f.id, f.group || ""]));
     const pods = podFeeds();
@@ -666,6 +674,7 @@
     for (const it of S.items.values()) {
       if (hide(it)) { c.hidden[it.feedId] = (c.hidden[it.feedId] || 0) + 1; continue; }
       if (it.star) c.starred++;
+      if (it.later) c.later++;
       const pf = pods.get(it.feedId);
       if (pf) {
         if (isPodItem(it, pf) && !it.read && !it.watched) { c.podcasts++; c.feeds[it.feedId] = (c.feeds[it.feedId] || 0) + 1; }
@@ -674,6 +683,8 @@
       if (!it.read && isVideo(it)) c.videos++;
       if (!it.read) {
         if (!homeHidden.has(it.feedId)) c.all++;
+        if (it.date > dayAgo) c.today++;
+        for (const [id, test] of smart) if (test(it)) c.smart[id] = (c.smart[id] || 0) + 1;
         c.feeds[it.feedId] = (c.feeds[it.feedId] || 0) + 1;
         const g = groupOf.get(it.feedId);
         if (g) c.groups[g] = (c.groups[g] || 0) + 1;
@@ -707,8 +718,11 @@
     const blocked = new Set((S.settings.xBlocked || []).map(h => h.toLowerCase()));
     const muted = words(S.settings.mutedWords);
     const xFeeds = new Set(S.feeds.filter(f => f.x).map(f => f.id));
+    const now = Date.now(), snoozed = new Set(S.feeds.filter(f => f.snoozeUntil > now).map(f => f.id));
     return (it) => {
       if (hiddenShort(it)) return true;
+      // A snoozed feed: its posts stay on its own page (and in Starred / Read later) until the snooze ends
+      if (snoozed.has(it.feedId) && S.view !== "starred" && S.view !== "later" && S.view !== "feed:" + it.feedId) return true;
       // Muted words: hidden from every feed (in the post, or in the post it quotes)
       if (muted.length) { const t = lowerText(it) + (it.quote ? " " + Parse.plain(it.quote.html || "").toLowerCase() + " " + (it.quote.name || "").toLowerCase() : ""); if (muted.some(w => t.includes(w))) return true; }
       // Blocked X accounts: their reposts and the posts quoting them are hidden
@@ -732,6 +746,9 @@
     $("count-all").textContent = c.all || "";
     $("tabcount-all").textContent = !c.all ? "" : c.all > 99 ? "99+" : c.all;
     $("count-starred").textContent = c.starred || "";
+    $("count-later").textContent = c.later || "";
+    $("count-today").textContent = c.today || "";
+    for (const b of document.querySelectorAll("#smart-list .nav")) b.querySelector(".count").textContent = c.smart[b.dataset.view.slice(6)] || "";
     const inGroups = tabGroups().reduce((n, g) => n + (c.groups[g] || 0), 0);
     $("count-groups").textContent = inGroups || "";
     $("tabcount-groups").textContent = !inGroups ? "" : inGroups > 99 ? "99+" : inGroups;
@@ -769,6 +786,7 @@
 
   const groupNames = () => [...new Set(S.feeds.map(f => f.group).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const groupFeeds = (g) => S.feeds.filter(f => f.group === g);
+  const BELL = '<svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>';
   const FOLDER = '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
   const CHEVRON = '<svg viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></svg>';
 
@@ -779,6 +797,8 @@
     b.dataset.view = "feed:" + f.id;
     b.append(favicon(f), el("span", "name", f.title));
     if (f.error) { const w = el("i", "warn", "!"); w.title = f.error; b.append(w); }
+    if (f.snoozeUntil > Date.now()) { const z = el("i", "snz", "z"); z.title = "Snoozed until " + new Date(f.snoozeUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); b.append(z); }
+    if (f.notify) { const n = el("i", "bell"); n.title = "Alerts on"; n.innerHTML = BELL; b.append(n); }
     if (hasFilters(f)) { const fl = el("i", "flt"); fl.title = "Filtered"; fl.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 6h16l-6 7v5l-4 2v-7z"/></svg>'; b.append(fl); }
     b.append(el("b", "count"));
     const edit = el("button", "icon edit");
@@ -829,6 +849,7 @@
     const dl = $("group-names");
     dl.textContent = "";
     for (const g of groupNames()) { const o = el("option"); o.value = g; dl.append(o); }
+    renderSmart();
     markActiveNav();
     renderCounts();
   }
@@ -902,19 +923,25 @@
     const pods = podFeeds();
     if (S.view === "podcasts") list = list.filter(i => pods.has(i.feedId) && isPodItem(i, pods.get(i.feedId)) && (!S.settings.unreadOnly || !i.watched || S.keep.has(i.key) || (Pod.item && Pod.item.key === i.key)));
     // Podcast channels' videos live in Podcasts (and on the channel's own page), not in the timelines
-    else if (S.view !== "starred" && !S.view.startsWith("feed:")) list = list.filter(i => !pods.has(i.feedId));
+    else if (S.view !== "starred" && S.view !== "later" && !S.view.startsWith("feed:")) list = list.filter(i => !pods.has(i.feedId));
     // Feeds set to "only in its group" stay off Home
     if (S.view === "all") { const only = groupOnlyFeeds(); list = list.filter(i => !only.has(i.feedId)); }
-    if (S.view === "starred") list = list.filter(i => i.star);
+    if (S.view === "starred") list = list.filter(i => i.star && (!S.starTag || (i.tags || []).includes(S.starTag)));
+    else if (S.view === "later") list = list.filter(i => i.later);
+    else if (S.view === "today") { const since = Date.now() - 86400000; list = list.filter(i => i.date > since); }
+    else if (S.view.startsWith("smart:")) { const test = smartTests().get(S.view.slice(6)); list = test ? list.filter(test) : []; }
     else if (S.view === "videos") list = list.filter(isVideo);
     else if (S.view.startsWith("feed:")) { const id = S.view.slice(5); list = list.filter(i => i.feedId === id); }
     else if (S.view.startsWith("group:") || S.view === "groups") { const ids = new Set(groupFeeds(S.view === "groups" ? currentGroup() : S.view.slice(6)).map(f => f.id)); list = list.filter(i => ids.has(i.feedId)); }
     // Read posts leave the timeline at the next refresh or launch (until then they stay where they are)
-    if (S.settings.unreadOnly && S.view !== "starred" && S.view !== "podcasts") list = list.filter(i => !i.read || S.keep.has(i.key) || (i.key === S.current && document.body.classList.contains("reading")));
+    if (S.settings.unreadOnly && S.view !== "starred" && S.view !== "podcasts" && S.view !== "later") list = list.filter(i => !i.read || S.keep.has(i.key) || (i.key === S.current && document.body.classList.contains("reading")));
     if (S.query) {
       const q = S.query.toLowerCase();
-      list = list.filter(i => i.title.toLowerCase().includes(q) || Parse.plain(i.html).toLowerCase().includes(q) || (i.author || "").toLowerCase().includes(q));
+      list = list.filter(i => i.title.toLowerCase().includes(q) || Parse.plain(i.html).toLowerCase().includes(q) || (i.author || "").toLowerCase().includes(q) ||
+        (i.note || "").toLowerCase().includes(q) || (i.tags || []).some(t => t.includes(q.replace(/^#/, ""))));
     }
+    if (S.view === "later") return list.sort((a, b) => (b.laterAt || 0) - (a.laterAt || 0));
+    if (S.view === "today") return digestOrder(list);
     // Priority accounts: their new posts first (a post stays where it is once read, until the next refresh)
     const prio = new Set(S.feeds.filter(f => f.priority).map(f => f.id));
     if (!prio.size || S.view === "podcasts" || S.view === "starred") return list.sort((a, b) => b.date - a.date);
@@ -947,21 +974,21 @@
     readObserver.disconnect();
     ul.textContent = "";
     renderTop();
-    $("view-title").textContent = S.view === "all" ? "Home" : S.view === "starred" ? "Starred" : S.view === "groups" ? "Groups" : S.view === "podcasts" ? "Podcasts" : S.view.startsWith("group:") ? S.view.slice(6) : (feedById(S.view.slice(5)) || {}).title || "Feed";
+    $("view-title").textContent = S.view === "all" ? "Home" : S.view === "starred" ? "Starred" : S.view === "later" ? "Read later" : S.view === "today" ? "Today" : S.view.startsWith("smart:") ? (smartById(S.view.slice(6)) || {}).name || "Saved search" : S.view === "groups" ? "Groups" : S.view === "podcasts" ? "Podcasts" : S.view.startsWith("group:") ? S.view.slice(6) : (feedById(S.view.slice(5)) || {}).title || "Feed";
     $("unread-btn").setAttribute("aria-pressed", S.settings.unreadOnly);
     $("unread-btn").title = S.settings.unreadOnly ? "Read posts hidden after a refresh: show them" : "Showing read posts: hide them";
     renderMore();
     const empty = $("empty");
     empty.hidden = S.shown.length > 0;
     if (!S.shown.length) {
-      empty.textContent = !S.feeds.length ? "" : S.query ? "No posts match “" + S.query + "”." : S.view === "groups" && !groupNames().length ? "Put feeds into groups and they show up here: open a feed's Edit & filter and give it a Group." : S.view === "groups" && !tabGroups().length ? "No groups chosen for this tab. Tap ⚙ above to pick some." : S.view.startsWith("group:") && !groupFeeds(S.view.slice(6)).length ? "This group is empty." : S.view === "podcasts" ? podEmpty() : S.view === "starred" ? "Star posts to keep them here." : S.view === "videos" ? "Videos from YouTube channels and video feeds show up here. Follow a YouTube channel with the + button (paste its youtube.com/@name address)." : S.settings.unreadOnly ? "You're all caught up." : "No posts yet.";
+      empty.textContent = !S.feeds.length ? "" : S.query ? "No posts match “" + S.query + "”." : S.view === "groups" && !groupNames().length ? "Put feeds into groups and they show up here: open a feed's Edit & filter and give it a Group." : S.view === "groups" && !tabGroups().length ? "No groups chosen for this tab. Tap ⚙ above to pick some." : S.view.startsWith("group:") && !groupFeeds(S.view.slice(6)).length ? "This group is empty." : S.view === "podcasts" ? podEmpty() : S.view === "starred" ? (S.starTag ? "No starred posts tagged #" + S.starTag + "." : "Star posts to keep them here.") : S.view === "later" ? "Tap the bookmark on a post to save it here for later." : S.view === "today" && !S.settings.unreadOnly ? "Nothing posted in the last 24 hours." : S.view.startsWith("smart:") ? "Nothing matches “" + ((smartById(S.view.slice(6)) || {}).q || "") + "” yet." : S.view === "videos" ? "Videos from YouTube channels and video feeds show up here. Follow a YouTube channel with the + button (paste its youtube.com/@name address)." : S.settings.unreadOnly ? "You're all caught up." : "No posts yet.";
       if (S.view === "podcasts" && !podFeeds().size) {
         const b = el("button", "btn primary", "Follow a channel as a podcast");
         b.onclick = openAddDialog;
         const row = el("div", "actions center");
         row.append(b);
         empty.append(row);
-      } else if (S.feeds.length && S.settings.unreadOnly && !S.query && S.view !== "starred") {
+      } else if (S.feeds.length && S.settings.unreadOnly && !S.query && S.view !== "starred" && S.view !== "later") {
         empty.append(el("p", "hint", "Pull down to check for new posts."));
       }
       if (!S.feeds.length) {
@@ -996,10 +1023,29 @@
         (c.hidden[f.id] ? " · " + c.hidden[f.id] + " hidden by filters" : "") + (f.group ? " · in " + f.group : "") + (f.error ? " · last refresh failed" : "")));
       const edit = el("button", "btn", hasFilters(f) ? "Edit · Filtered" : "Edit & filter");
       edit.onclick = () => openFeedDialog(f);
+      if (f.snoozeUntil > Date.now()) {
+        const z = el("p", "pstats snoozed", "Snoozed until " + new Date(f.snoozeUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ": its posts stay off your timelines. ");
+        const wake = el("button", "tlink", "Unsnooze");
+        wake.type = "button";
+        wake.onclick = () => { delete f.snoozeUntil; saveFeeds(); renderFeeds(); renderList(true); };
+        z.append(wake);
+        info.append(z);
+      }
       prof.append(avatar(f, "big"), info, edit);
       top.append(prof);
+      const like = likeThis(f);
+      if (like) top.append(like);
       return;
     }
+    if (S.query) {
+      const save = el("button", "btn savesearch", "Save this search");
+      save.type = "button";
+      save.onclick = () => saveSearch(S.query);
+      top.append(save);
+    }
+    if (S.view === "today") return top.append(digestSummary());
+    if (S.view === "starred") return starTagChips(top);
+    if (S.view === "podcasts") upNextStrip(top);
     if (S.view === "groups") {
       const row = el("div", "gchips");
       const cur = currentGroup();
@@ -1022,7 +1068,7 @@
       top.append(row);
       if (!cur) return;
     }
-    if (S.view === "starred" || !S.feeds.length || S.query) return;
+    if (S.view === "starred" || S.view === "later" || S.view.startsWith("smart:") || !S.feeds.length || S.query) return;
     const latest = {};
     for (const it of S.items.values()) if (!latest[it.feedId] || it.date > latest[it.feedId]) latest[it.feedId] = it.date;
     const pool = S.view === "groups" ? groupFeeds(currentGroup()) : S.view.startsWith("group:") ? groupFeeds(S.view.slice(6)) : S.view === "podcasts" ? S.feeds.filter(f => f.podcast) : S.feeds.filter(f => !f.podcast && !(f.groupOnly && f.group));
@@ -1050,7 +1096,13 @@
     if (old) old.remove();
     const frag = document.createDocumentFragment();
     const end = Math.min(S.shown.length, S.rendered + PAGE);
-    for (let i = S.rendered; i < end; i++) { const it = S.items.get(S.shown[i]); const li = S.view === "podcasts" ? podRow(it) : itemRow(it); if (S.view !== "podcasts") readObserver.observe(li); frag.append(li); }
+    for (let i = S.rendered; i < end; i++) {
+      const it = S.items.get(S.shown[i]);
+      if (S.view === "today") { const sec = digestSection(it), prev = i ? digestSection(S.items.get(S.shown[i - 1])) : null; if (sec !== prev) frag.append(el("li", "dayhead", sec)); }
+      const li = S.view === "podcasts" ? podRow(it) : itemRow(it);
+      if (S.view !== "podcasts") readObserver.observe(li);
+      frag.append(li);
+    }
     S.rendered = end;
     if (end < S.shown.length) {
       const s = el("li", "sentinel");
@@ -1068,7 +1120,8 @@
     star: '<svg viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg>',
     share: '<svg viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/></svg>',
     open: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
-    read: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/></svg>'
+    read: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/></svg>',
+    later: '<svg viewBox="0 0 24 24"><path d="M7 3.5h10a1 1 0 0 1 1 1V20l-6-4-6 4V4.5a1 1 0 0 1 1-1z"/></svg>'
   };
 
   function actionBtn(cls, icon, label) {
@@ -1154,11 +1207,14 @@
     }
 
     if (it.quote) li.append(quoteEl(it, false, textOnly));
+    if (it.note || (it.tags && it.tags.length)) li.append(noteEl(it));
 
     const acts = el("div", "pactions");
     const star = actionBtn("star", "star", it.star ? "Unstar" : "Star");
     star.setAttribute("aria-pressed", it.star);
-    acts.append(star, actionBtn("share", "share", "Share"));
+    const later = actionBtn("later", "later", it.later ? "Remove from Read later" : "Read later");
+    later.setAttribute("aria-pressed", !!it.later);
+    acts.append(star, later, actionBtn("share", "share", "Share"));
     if (it.link) {
       const a = el("a", "pact open");
       a.href = it.link; a.target = "_blank"; a.rel = "noopener noreferrer";
@@ -1432,6 +1488,9 @@
 
     const f = feedById(it.feedId) || { title: "" };
     const art = $("article");
+    // A different post: back to the feed's text (or straight to the full article for feeds set to it)
+    if (RM.key !== key) { RM.key = key; RM.full = !!it.full && !!f.fullText; RM.tr = null; RM.busy = false; }
+    if (Speak.on && Speak.key !== key) stopSpeaking();
     stopPlayer();
     art.textContent = "";
     const pf = feedById(it.feedId);
@@ -1487,6 +1546,8 @@
     if (it.video) linkTimestamps(content);
     if (!Parse.plain(clean).length && !content.querySelector("img") && !it.video) content.append(el("p", "muted", "This feed only shares a headline."));
     art.append(head, content);
+    if ((RM.full && it.full) || RM.tr) drawContent(it, f); else fullBar(it, f);
+    if (f.fullText && !it.full && canFull(it, f) && !feedHasAll(it)) loadFull(it, f, true);
     if (it.quote) art.append(quoteEl(it, true, textOnly));
     if (it.link) {
       const more = el("a", "btn readmore", (it.video && it.video.kind === "youtube" ? "Watch on " : "Read on ") + (host(it.link) || "the site"));
@@ -1506,6 +1567,7 @@
 
   function closeArticle() {
     document.body.classList.remove("reading");
+    stopSpeaking();
     // Stop any video or audio once the article slides away
     if ($("article").querySelector(".player")) setTimeout(() => { if (!document.body.classList.contains("reading")) { stopPlayer(); $("article").querySelector(".player")?.remove(); } }, 260);
     if (S.settings.unreadOnly) setTimeout(() => renderList(true), 250);
@@ -1516,6 +1578,9 @@
     $("star-btn").title = it.star ? "Unstar (s)" : "Star (s)";
     $("read-btn").title = it.read ? "Mark unread (m)" : "Mark read (m)";
     $("read-btn").classList.toggle("on", !it.read);
+    $("later-btn").setAttribute("aria-pressed", !!it.later);
+    $("later-btn").title = it.later ? "Remove from Read later (b)" : "Read later (b)";
+    $("later-btn").hidden = !!it.virtual;
   }
 
   function step(dir) {
@@ -1974,7 +2039,11 @@
     const notes = el("button", "podnotes");
     notes.type = "button"; notes.title = "Show notes"; notes.setAttribute("aria-label", "Show notes");
     notes.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 5h14M5 10h14M5 15h9"/></svg>';
-    li.append(art, info, notes, btn);
+    const queued = podQueue().includes(it.key);
+    const q = el("button", "podq" + (queued ? " on" : ""));
+    q.type = "button"; q.title = queued ? "Remove from Up next" : "Add to Up next"; q.setAttribute("aria-label", q.title);
+    q.innerHTML = queued ? '<svg viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h7M14 16l2.5 2.5L21 14"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h7M18 13v6M15 16h6"/></svg>';
+    li.append(art, info, notes, q, btn);
     return li;
   }
 
@@ -2058,6 +2127,7 @@
     Pod.item = it;
     Pod.wantPlay = true;
     Pod.resumes = 0;
+    if (podQueue().includes(it.key)) setQueue(podQueue().filter(k => k !== it.key));
     Pod.live = isLiveNow(it);
     Pod.dur = Pod.live ? 0 : it.ytDur || it.dur || 0;
     const start = Pod.live ? 0 : at != null ? at : !it.watched && it.pos > 5 && (!Pod.dur || it.pos < Pod.dur - 10) ? it.pos : 0;
@@ -2093,10 +2163,14 @@
     return audio[0].url.startsWith("/") ? base + audio[0].url : audio[0].url;
   }
 
-  function podAudio(it, url, start) {
+  function podAudio(it, url, start, plain) {
     Pod.mode = "audio";
     const a = new Audio();
     a.preload = "auto";
+    // Skip silence listens to the sound, which needs the server's permission (CORS); without it, plain playback
+    if (S.settings.skipSilence && !plain) a.crossOrigin = "anonymous";
+    let loaded = false;
+    a.addEventListener("loadedmetadata", () => { loaded = true; });
     a.src = url;
     a.playbackRate = Pod.rate;
     a.addEventListener("loadedmetadata", () => { if (start) a.currentTime = start; a.playbackRate = Pod.rate; a.play().catch(() => {}); });
@@ -2104,8 +2178,11 @@
     a.addEventListener("play", () => { Pod.playing = true; podUi(); });
     a.addEventListener("pause", () => { Pod.playing = false; podTick(a.currentTime, a.duration, true); podUi(); });
     a.addEventListener("ended", podEnded);
-    a.addEventListener("error", () => { if (Pod.item === it && Pod.mode === "audio") { toast("Your Invidious server couldn't play it; using YouTube's player"); podYouTube(it, Pod.time); } });
+    a.addEventListener("error", () => {
+      if (Pod.item === it && Pod.mode === "audio" && a.crossOrigin && !loaded) { if (Pod.skipper) { Pod.skipper.stop(); Pod.skipper = null; } Pod.media = null; a.removeAttribute("src"); return podAudio(it, url, start, true); }
+      if (Pod.item === it && Pod.mode === "audio") { toast("Your Invidious server couldn't play it; using YouTube's player"); podYouTube(it, Pod.time); } });
     Pod.media = a;
+    if (a.crossOrigin) Pod.skipper = silenceSkipper(a);
     $("pb-media").replaceChildren();
     $("podbar").classList.remove("yt");
     mediaSession(it);
@@ -2197,9 +2274,10 @@
     Pod.playing = false;
     Pod.wantPlay = false;
     podUi();
-    toast("Finished: " + it.title.slice(0, 60));
     if (S.view === "podcasts") refreshPodRow(it);
     renderCounts();
+    if (sleepAtEnd()) return;
+    if (!playNextQueued()) toast("Finished: " + it.title.slice(0, 60));
   }
 
   function podToggle() {
@@ -2222,6 +2300,7 @@
     const it = Pod.item;
     if (it) { it.pos = Pod.time; if (Pod.live) it.livePos = true; saveItems([it]); }
     Pod.live = false;
+    if (Pod.skipper) { Pod.skipper.stop(); Pod.skipper = null; }
     clearInterval(Pod.timer);
     if (Pod.media) { Pod.media.pause(); Pod.media.removeAttribute("src"); Pod.media.load(); }
     Pod.media = Pod.frame = null;
@@ -2586,10 +2665,809 @@
     finally { xpBusy = false; if (xpWanted.size) xpTimer = setTimeout(lookupProfiles, 300); }
   }
 
+  // ---------- Menus ----------
+  // A list of choices in a popup. items: { label, hint, fn, danger, on, keep } (keep: stays open after the tap),
+  // or { node } for anything else. Returns the popup's body, to add to.
+  function menu(title, sub, items) {
+    const d = $("a-menu"), body = $("a-menu-body");
+    body.textContent = "";
+    body.append(el("h2", null, title));
+    if (sub) body.append(el("p", null, sub));
+    const list = el("div", "mmenu");
+    for (const it of items) {
+      if (!it) continue;
+      if (it.node) { list.append(it.node); continue; }
+      const b = el("button", "mmitem" + (it.danger ? " danger" : "") + (it.on != null ? " tick" + (it.on ? " on" : "") : ""));
+      b.type = "button";
+      b.append(el("span", null, it.label));
+      if (it.hint) b.append(el("small", null, it.hint));
+      b.onclick = () => { if (!it.keep) d.close(); it.fn(b); };
+      list.append(b);
+    }
+    body.append(list);
+    const close = el("button", "btn", "Close");
+    close.type = "button";
+    close.onclick = () => d.close();
+    const row = el("div", "actions");
+    row.append(close);
+    body.append(row);
+    if (!d.open) d.showModal();
+    return body;
+  }
+
+  // ---------- Read later ----------
+
+  function setLater(it, on, tell) {
+    if (!it || it.virtual) return;
+    it.later = on;
+    it.laterAt = on ? Date.now() : 0;
+    saveItems([it]);
+    const row = document.querySelector('.post[data-key="' + CSS.escape(it.key) + '"] .pact.later');
+    if (row) { row.setAttribute("aria-pressed", on); row.title = on ? "Remove from Read later" : "Read later"; row.setAttribute("aria-label", row.title); }
+    renderCounts();
+    if (S.current === it.key) syncReaderButtons(it);
+    if (S.view === "later" && !document.body.classList.contains("reading")) renderList(true);
+    if (tell) toast(on ? "Saved to Read later" : "Removed from Read later", "Undo", () => setLater(it, !on));
+  }
+
+  // ---------- Notes and tags on starred posts ----------
+
+  const tagList = (s) => [...new Set((s || "").split(/[,\s]+/).map(t => t.replace(/^#+/, "").trim().toLowerCase()).filter(Boolean))].slice(0, 12);
+
+  function noteEl(it) {
+    const box = el("div", "pnote");
+    if (it.tags && it.tags.length) {
+      const tags = el("div", "ptags");
+      for (const t of it.tags) { const b = el("button", "ptag", "#" + t); b.type = "button"; b.dataset.tag = t; tags.append(b); }
+      box.append(tags);
+    }
+    if (it.note) box.append(el("p", null, it.note));
+    return box;
+  }
+
+  function editNote(it) {
+    if (!it || it.virtual) return;
+    const form = el("form", "noteform");
+    const note = el("textarea");
+    note.rows = 4; note.placeholder = "Why you kept it, what to do with it…"; note.value = it.note || ""; note.maxLength = 2000;
+    const tags = el("input");
+    tags.type = "text"; tags.placeholder = "recipes, work, to-try"; tags.value = (it.tags || []).join(", "); tags.autocapitalize = "off";
+    const known = allTags();
+    const lab1 = el("label", null, "Note"); lab1.append(note);
+    const lab2 = el("label", null, "Tags"); lab2.append(tags);
+    form.append(lab1, lab2);
+    if (known.length) {
+      const pick = el("div", "ptags pick");
+      for (const t of known) {
+        const b = el("button", "ptag", "#" + t); b.type = "button";
+        b.onclick = () => { const cur = tagList(tags.value); if (!cur.includes(t)) tags.value = [...cur, t].join(", "); };
+        pick.append(b);
+      }
+      form.append(pick);
+    }
+    const save = el("button", "btn primary", "Save");
+    save.type = "submit";
+    const row = el("div", "actions");
+    row.append(save);
+    form.append(row);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      it.note = note.value.trim();
+      it.tags = tagList(tags.value);
+      if (!it.note) delete it.note;
+      if (!it.tags.length) delete it.tags;
+      // Notes and tags belong to starred posts: adding one stars the post
+      if ((it.note || it.tags) && !it.star) setStar(it, true);
+      else { saveItems([it]); Account.itemChanged(it, "star"); }
+      $("a-menu").close();
+      const old = document.querySelector('.post[data-key="' + CSS.escape(it.key) + '"]');
+      if (old) old.replaceWith(itemRow(it));
+      if (S.view === "starred") renderList(true);
+    };
+    const body = menu(it.star ? "Note and tags" : "Star with a note", it.title, []);
+    body.querySelector(".mmenu").replaceWith(form);
+    setTimeout(() => note.focus(), 50);
+  }
+
+  function allTags() {
+    const n = new Map();
+    for (const it of S.items.values()) if (it.star) for (const t of it.tags || []) n.set(t, (n.get(t) || 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(e => e[0]);
+  }
+
+  // Starred: a chip per tag to show only the posts with it
+  function starTagChips(top) {
+    const tags = allTags();
+    if (!tags.length) { S.starTag = ""; return; }
+    if (S.starTag && !tags.includes(S.starTag)) S.starTag = "";
+    const row = el("div", "gchips");
+    const chip = (label, tag) => {
+      const b = el("button", "gchip" + ((S.starTag || "") === tag ? " active" : ""), label);
+      b.type = "button";
+      b.onclick = () => { S.starTag = tag; renderList(); };
+      row.append(b);
+    };
+    chip("All", "");
+    for (const t of tags) chip("#" + t, t);
+    top.append(row);
+  }
+  $("items").addEventListener("click", (e) => {
+    const t = e.target.closest(".ptag[data-tag]");
+    if (!t) return;
+    e.stopPropagation();
+    S.starTag = t.dataset.tag;
+    selectView("starred");
+  }, true);
+
+  // ---------- Saved searches (smart groups) ----------
+  // A saved search is its own timeline: every post with any of its words (separated by commas), from every feed
+
+  const smartList = () => Array.isArray(S.settings.smart) ? S.settings.smart : [];
+  const smartById = (id) => smartList().find(x => x.id === id);
+  function smartTests() {
+    const m = new Map();
+    for (const x of smartList()) {
+      const terms = words(x.q);
+      if (terms.length) m.set(x.id, (it) => { const t = lowerText(it); return terms.some(w => t.includes(w)); });
+    }
+    return m;
+  }
+
+  function renderSmart() {
+    const ul = $("smart-list");
+    ul.textContent = "";
+    const list = smartList();
+    $("smart-head").hidden = !list.length;
+    for (const x of list) {
+      const li = el("li", "feed");
+      const b = el("button", "nav");
+      b.dataset.view = "smart:" + x.id;
+      b.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>';
+      b.append(el("span", "name", x.name), el("b", "count"));
+      const edit = el("button", "icon edit");
+      edit.title = "Edit or remove " + x.name;
+      edit.setAttribute("aria-label", edit.title);
+      edit.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></svg>';
+      edit.onclick = (e) => { e.stopPropagation(); editSmart(x); };
+      li.append(b, edit);
+      ul.append(li);
+    }
+  }
+  $("smart-list").addEventListener("click", (e) => { const b = e.target.closest(".nav"); if (b) selectView(b.dataset.view); });
+
+  async function saveSearch(q) {
+    const r = await ask({ title: "Save this search", text: "It gets its own timeline in the menu: every post with “" + q + "”. Separate several words with commas to match any of them.", input: q, placeholder: "Name", ok: "Save" });
+    if (r.action !== "ok") return;
+    const x = { id: uid(), name: r.value || q, q };
+    S.settings.smart = [...smartList(), x];
+    saveSettings();
+    $("search").value = ""; S.query = ""; $("search-box").hidden = true; $("search-btn").setAttribute("aria-pressed", false);
+    renderFeeds();
+    selectView("smart:" + x.id);
+    toast("Saved: find it in the menu under Saved searches");
+  }
+
+  function editSmart(x) {
+    menu(x.name, "Posts with: " + x.q, [
+      { label: "Rename", fn: async () => { const r = await ask({ title: "Rename", input: x.name, ok: "Save" }); if (r.action === "ok" && r.value) { x.name = r.value; saveSettings(); renderFeeds(); if (S.view === "smart:" + x.id) renderList(true); } } },
+      { label: "Change the words", hint: "Separate them with commas to match any", fn: async () => { const r = await ask({ title: "Words to look for", input: x.q, ok: "Save" }); if (r.action === "ok" && r.value) { x.q = r.value; saveSettings(); renderFeeds(); if (S.view === "smart:" + x.id) renderList(); } } },
+      { label: "Remove this saved search", danger: true, fn: () => { S.settings.smart = smartList().filter(y => y !== x); saveSettings(); if (S.view === "smart:" + x.id) selectView("all"); renderFeeds(); } }
+    ]);
+  }
+
+  // ---------- Today: a digest of the last 24 hours ----------
+  // At most 3 posts per feed (unread first, then newest), grouped by the feeds' groups
+
+  const digestSection = (it) => { const f = feedById(it.feedId); return f && f.group || "Other feeds"; };
+  function digestOrder(list) {
+    const byFeed = new Map();
+    for (const it of list) { if (!byFeed.has(it.feedId)) byFeed.set(it.feedId, []); byFeed.get(it.feedId).push(it); }
+    const out = [];
+    for (const posts of byFeed.values()) out.push(...posts.sort((a, b) => (a.read - b.read) || (b.date - a.date)).slice(0, 3));
+    const prio = new Set(S.feeds.filter(f => f.priority).map(f => f.id));
+    const sec = (it) => digestSection(it) === "Other feeds" ? "￿" : digestSection(it);
+    return out.sort((a, b) => sec(a).localeCompare(sec(b)) || (prio.has(b.feedId) - prio.has(a.feedId)) || (b.date - a.date));
+  }
+  function digestSummary() {
+    const since = Date.now() - 86400000, hide = hider(), pods = podFeeds();
+    const all = [...S.items.values()].filter(i => i.date > since && !hide(i) && !pods.has(i.feedId));
+    const unread = all.filter(i => !i.read), feeds = new Set(all.map(i => i.feedId));
+    const box = el("div", "digest");
+    box.append(el("h2", null, new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })),
+      el("p", null, all.length ? all.length + " post" + (all.length === 1 ? "" : "s") + " from " + feeds.size + " feed" + (feeds.size === 1 ? "" : "s") + " in the last 24 hours" + (unread.length ? " · " + unread.length + " unread" : " · all read") + ". Up to 3 from each feed." : "Nothing new in the last 24 hours."));
+    return box;
+  }
+
+  // ---------- Full article ----------
+  // Many feeds only carry a summary: fetch the page (through the feed fetcher) and keep just the article,
+  // with Mozilla's Readability (js/vendor, loaded the first time it's needed).
+
+  const READABILITY = "js/vendor/readability.js";   // Mozilla Readability 0.5.0 (Apache-2.0), kept here
+  let readabilityP = null;
+  function loadReadability() {
+    if (window.Readability) return Promise.resolve();
+    if (!readabilityP) readabilityP = new Promise((res, rej) => {
+      const sc = document.createElement("script");
+      sc.src = READABILITY;
+      sc.onload = res;
+      sc.onerror = () => { readabilityP = null; rej(new Error("Couldn't load the article reader (offline?)")); };
+      document.head.append(sc);
+    });
+    return readabilityP;
+  }
+  async function fullArticle(it) {
+    if (it.full) return it.full;
+    const [[r]] = await Promise.all([fetchBatch([it.link]), loadReadability()]);
+    if (!r.ok) throw new Error(r.error || "Couldn't load the page");
+    const page = r.finalUrl || it.link;
+    const doc = new DOMParser().parseFromString(r.body, "text/html");
+    // Relative links and pictures point at the article's site
+    for (const n of doc.querySelectorAll("[href], [src]")) for (const a of ["href", "src"]) { const v = n.getAttribute(a); if (v && !/^(#|data:|javascript:)/i.test(v)) { try { n.setAttribute(a, new URL(v, page).href); } catch (e) { /* leave it */ } } }
+    const a = new window.Readability(doc, { charThreshold: 300 }).parse();
+    if (!a || !a.content || Parse.plain(a.content).length < 200) throw new Error("Couldn't find an article on that page");
+    it.full = Parse.sanitize(a.content, page).slice(0, 400000);
+    it.fullFrom = page;
+    saveItems([it]);
+    return it.full;
+  }
+  // Long enough already: the feed carries the whole article
+  const feedHasAll = (it) => Parse.plain(it.html || "").length > 2500;
+  const canFull = (it, f) => !!it.link && !it.virtual && !isMicro(it, f) && !(it.video && it.video.kind === "youtube") && !(f && f.x);
+
+  // How the open post is shown: the feed's text or the full article, translated or not
+  const RM = { key: null, full: false, tr: null, busy: false };
+
+  // (Re)draw the open post's text in the current mode
+  async function drawContent(it, f) {
+    const content = $("article").querySelector(".content");
+    if (!content) return;
+    const textOnly = !!(f.filters && f.filters.textOnly);
+    const fill = (html) => {
+      content.innerHTML = html;
+      if (textOnly) for (const m of content.querySelectorAll("img, picture, figure:not(:has(figcaption)), video")) m.remove();
+      for (const img of content.querySelectorAll("img")) { img.loading = "lazy"; img.referrerPolicy = "no-referrer"; img.addEventListener("error", () => img.remove()); }
+    };
+    if (RM.full && it.full) {
+      fill(it.full);
+      // The article's own headline repeats the post's title
+      const norm = (x) => (x || "").replace(/\s+/g, " ").trim().toLowerCase();
+      const h = content.querySelector("h1, h2");
+      if (h && norm(h.textContent) === norm(it.title) && norm(content.textContent).startsWith(norm(h.textContent))) h.remove();
+    }
+    if (RM.tr) await translateInto(content, RM.tr);
+    fullBar(it, f);
+  }
+
+  function fullBar(it, f) {
+    let bar = $("article").querySelector(".fullbar");
+    if (!bar) { bar = el("div", "fullbar"); $("article").querySelector(".content").before(bar); }
+    bar.textContent = "";
+    if (!canFull(it, f)) { bar.remove(); return; }
+    if (RM.busy) { bar.append(el("span", "spinner"), el("span", null, "Loading the full article…")); return; }
+    if (RM.full) {
+      const b = el("button", "tlink", "Show the feed's version"); b.type = "button";
+      b.onclick = () => { RM.full = false; openArticle(it.key); };
+      bar.append(el("span", null, "Full article from " + host(it.fullFrom || it.link) + " · "), b);
+    } else if (!feedHasAll(it)) {
+      const b = el("button", "btn small", "Load the full article"); b.type = "button";
+      b.onclick = () => loadFull(it, f);
+      bar.append(b);
+    } else bar.remove();
+  }
+
+  async function loadFull(it, f, quiet) {
+    if (RM.busy) return;
+    RM.busy = true; RM.key = it.key;
+    fullBar(it, f);
+    try {
+      await fullArticle(it);
+      if (S.current !== it.key) return;
+      RM.full = true;
+    } catch (e) {
+      if (!quiet) toast(e.message);
+    } finally {
+      RM.busy = false;
+      if (S.current === it.key) drawContent(it, f);
+    }
+  }
+
+  // ---------- Translate ----------
+  // Each paragraph goes through Google Translate (one fetcher call for all of them), into your browser's language
+
+  const myLang = () => (navigator.language || "en").split("-")[0];
+  const langName = (code) => { try { return new Intl.DisplayNames([navigator.language || "en"], { type: "language" }).of(code) || code; } catch (e) { return code; } };
+  const trCache = new Map();
+  async function translateTexts(texts, to) {
+    const need = [...new Set(texts.filter(t => !trCache.has(to + "|" + t)))];
+    const url = (t) => "https://translate.googleapis.com/translate_a/single?" + new URLSearchParams({ client: "gtx", sl: "auto", tl: to, dt: "t", q: t });
+    let from = "";
+    const take = (t, body) => { try { const d = typeof body === "string" ? JSON.parse(body) : body; trCache.set(to + "|" + t, d[0].map(x => x[0]).join("")); from = from || d[2] || ""; return true; } catch (e) { return false; } };
+    if (need.length) {
+      // From this device first (Google turns away some servers), then through the fetcher for any that failed
+      const direct = await Promise.all(need.map(t => fetch(url(t)).then(r => r.ok ? r.json() : null).then(d => d && take(t, d)).catch(() => false)));
+      const rest = need.filter((t, i) => !direct[i]);
+      if (rest.length) (await fetchBatch(rest.map(url))).forEach((r, i) => { if (r.ok) take(rest[i], r.body); });
+      if (!need.some(t => trCache.has(to + "|" + t))) throw new Error("Couldn't reach the translator. Try again in a moment");
+    }
+    return { out: texts.map(t => trCache.get(to + "|" + t) || t), from };
+  }
+  // Long paragraphs in pieces of whole sentences (a request's address can only be so long)
+  const pieces = (t) => { if (t.length <= 1500) return [t]; const out = []; let cur = ""; for (const s of t.match(/[^.!?。]+[.!?。]*\s*/g) || [t]) { if ((cur + s).length > 1500 && cur) { out.push(cur); cur = ""; } cur += s; } if (cur) out.push(cur); return out; };
+  async function translateInto(content, to) {
+    const blocks = [...content.querySelectorAll("p, li, h1, h2, h3, h4, h5, blockquote, figcaption, td, th, dd, dt")].filter(b => !b.querySelector("p, li, blockquote, h1, h2, h3, h4, td") && b.textContent.trim()).slice(0, 200);
+    if (!blocks.length && content.textContent.trim()) blocks.push(content);
+    const head = $("article").querySelector("header h1 a, header h1");
+    const texts = blocks.map(b => b.textContent.replace(/\s+/g, " ").trim());
+    const parts = texts.map(pieces);
+    const flat = parts.flat();
+    if (head) flat.push(head.textContent);
+    const { out, from } = await translateTexts(flat, to);
+    let k = 0;
+    blocks.forEach((b, i) => { const t = parts[i].map(() => out[k++]).join(" "); b.textContent = t; });
+    if (head) head.textContent = out[k];
+    let note = $("article").querySelector(".trnote");
+    if (!note) { note = el("p", "trnote"); content.before(note); }
+    note.textContent = "Translated" + (from ? " from " + langName(from) : "") + " by Google · ";
+    const back = el("button", "tlink", "Show original"); back.type = "button";
+    back.onclick = () => { RM.tr = null; openArticle(S.current); };
+    note.append(back);
+    return from;
+  }
+  async function translateOpen() {
+    const content = $("article").querySelector(".content");
+    if (!content) return;
+    RM.tr = myLang();
+    toast("Translating…");
+    try {
+      const from = await translateInto(content, RM.tr);
+      if (from && from === RM.tr) toast("It's already in " + langName(from));
+    } catch (e) { RM.tr = null; toast(e.message); }
+  }
+
+  // ---------- Listen: read the open post aloud ----------
+  // The device's own voice: Android's text-to-speech in the app, the browser's speech elsewhere
+
+  const Speak = { on: false, key: null, list: [], i: 0 };
+  function speakable() {
+    const art = $("article");
+    const title = art.querySelector("header h1");
+    const content = art.querySelector(".content");
+    const parts = [];
+    if (title) parts.push(title.textContent.trim());
+    if (content) for (const b of content.querySelectorAll("p, li, h1, h2, h3, h4, blockquote, figcaption")) { if (!b.querySelector("p, li")) parts.push(b.textContent.replace(/\s+/g, " ").trim()); }
+    if (content && parts.length < 2) parts.push(content.textContent.replace(/\s+/g, " ").trim());
+    return parts.filter(Boolean).join("\n");
+  }
+  function listen() {
+    if (Speak.on) return stopSpeaking();
+    const text = speakable();
+    if (!text) return toast("Nothing to read here");
+    const app = window.ReaderApp;
+    Speak.key = S.current;
+    if (app && app.speak) {
+      try { app.speak(text, RM.tr || document.documentElement.lang || ""); Speak.on = true; } catch (e) { return toast("Couldn't start reading aloud"); }
+    } else if ("speechSynthesis" in window) {
+      speechSynthesis.cancel();
+      // Sentence by sentence: browsers stop long texts part-way
+      Speak.list = text.match(/[^.!?\n]+[.!?]*\s*|\n/g).map(s => s.trim()).filter(Boolean).reduce((a, s) => { if (a.length && (a[a.length - 1] + " " + s).length < 220) a[a.length - 1] += " " + s; else a.push(s); return a; }, []);
+      Speak.i = 0;
+      Speak.on = true;
+      speakNext();
+    } else return toast("This browser can't read aloud");
+    listenUi();
+    toast("Reading aloud", "Stop", stopSpeaking);
+  }
+  function speakNext() {
+    if (!Speak.on) return;
+    if (Speak.i >= Speak.list.length) return speechDone();
+    const u = new SpeechSynthesisUtterance(Speak.list[Speak.i++]);
+    if (RM.tr) u.lang = RM.tr;
+    u.rate = S.settings.speakRate || 1;
+    u.onend = speakNext;
+    u.onerror = (e) => { if (e.error !== "interrupted" && e.error !== "canceled") speechDone(); };
+    speechSynthesis.speak(u);
+  }
+  function stopSpeaking() {
+    if (!Speak.on) return;
+    Speak.on = false;
+    try { if (window.ReaderApp && window.ReaderApp.stopSpeaking) window.ReaderApp.stopSpeaking(); } catch (e) { /* fine */ }
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    listenUi();
+  }
+  function speechDone() { Speak.on = false; listenUi(); }
+  window.ReaderSpeak = { done: speechDone };
+  function listenUi() {
+    $("listen-btn").setAttribute("aria-pressed", Speak.on);
+    $("listen-btn").title = Speak.on ? "Stop reading (l)" : "Listen (l)";
+  }
+
+  // ---------- Text size and font of open posts ----------
+
+  const SIZES = [85, 100, 115, 130, 150];
+  const sizeName = (n) => ({ 85: "Small", 100: "Normal", 115: "Large", 130: "Larger", 150: "Largest" })[n] || n + "%";
+  function applyReading() {
+    document.documentElement.style.setProperty("--read-scale", (S.settings.textSize || 100) / 100);
+    document.body.classList.toggle("sansread", S.settings.readFont === "sans");
+  }
+  function textMenu() {
+    const node = el("div", "textopts");
+    const draw = () => {
+      node.textContent = "";
+      const size = S.settings.textSize || 100, i = SIZES.indexOf(size);
+      const row = el("div", "trow");
+      const minus = el("button", "btn", "A−"), plus = el("button", "btn", "A+");
+      minus.type = plus.type = "button";
+      minus.disabled = i <= 0; plus.disabled = i >= SIZES.length - 1;
+      minus.onclick = () => { S.settings.textSize = SIZES[Math.max(0, i - 1)]; saveSettings(); applyReading(); draw(); };
+      plus.onclick = () => { S.settings.textSize = SIZES[Math.min(SIZES.length - 1, i + 1)]; saveSettings(); applyReading(); draw(); };
+      row.append(minus, el("span", "tsize", sizeName(size)), plus);
+      const fonts = el("div", "trow");
+      for (const [k, label] of [["serif", "Serif"], ["sans", "Sans-serif"]]) {
+        const b = el("button", "gchip" + ((S.settings.readFont || "serif") === k ? " active" : ""), label);
+        b.type = "button";
+        b.style.fontFamily = k === "sans" ? "var(--sans)" : "var(--serif)";
+        b.onclick = () => { S.settings.readFont = k; saveSettings(); applyReading(); draw(); };
+        fonts.append(b);
+      }
+      node.append(row, fonts);
+    };
+    draw();
+    menu("Text", "How open posts look", [{ node }]);
+  }
+  const textLabel = () => sizeName(S.settings.textSize || 100) + " · " + (S.settings.readFont === "sans" ? "Sans-serif" : "Serif");
+
+  // The open post's ⋯ menu
+  function readerMenu() {
+    const it = S.items.get(S.current);
+    if (!it) return;
+    const f = feedById(it.feedId) || {};
+    menu(it.title.length > 80 ? it.title.slice(0, 80) + "…" : it.title, f.title || "", [
+      canFull(it, f) ? (RM.full ? { label: "Show the feed's version", fn: () => { RM.full = false; openArticle(it.key); } } : { label: "Load the full article", hint: "From " + host(it.link), fn: () => loadFull(it, f) }) : null,
+      RM.tr ? { label: "Show original", fn: () => { RM.tr = null; openArticle(it.key); } } : { label: "Translate to " + langName(myLang()), fn: translateOpen },
+      { label: Speak.on ? "Stop reading aloud" : "Listen", fn: listen },
+      { label: "Text size and font", hint: textLabel(), fn: () => setTimeout(textMenu, 0) },
+      it.virtual ? null : { label: it.later ? "Remove from Read later" : "Read later", fn: () => setLater(it, !it.later, true) },
+      it.virtual ? null : { label: it.note || (it.tags && it.tags.length) ? "Edit note and tags" : it.star ? "Add a note or tags" : "Star with a note or tags", fn: () => setTimeout(() => editNote(it), 0) },
+      { label: "Share", fn: () => share(it) }
+    ]);
+  }
+  $("reader-more").onclick = readerMenu;
+  $("listen-btn").onclick = listen;
+  $("later-btn").onclick = () => { const it = S.items.get(S.current); if (it) setLater(it, !it.later, true); };
+
+  // ---------- Snooze, alerts and feed health ----------
+
+  function snoozeFor(f, days) {
+    if (days) f.snoozeUntil = Date.now() + days * 86400000; else delete f.snoozeUntil;
+  }
+  // A snooze that ran out: the feed comes back (checked when the app opens or comes back)
+  function wakeSnoozed() {
+    const now = Date.now();
+    let woke = false;
+    for (const f of S.feeds) if (f.snoozeUntil && f.snoozeUntil <= now) { delete f.snoozeUntil; woke = true; }
+    if (woke) { saveFeeds(); renderFeeds(); renderList(true); }
+  }
+
+  // Alerts: a notification when a feed you chose posts. In the Android app a background check does it (every
+  // 15 minutes or so, even with the app closed); in a browser, while BT Feeder is open (in a tab in the background
+  // too), checking those feeds every 15 minutes.
+  const Alerts = {
+    queue: [],
+    feeds: () => S.feeds.filter(f => f.notify),
+    // Tell the Android app which feeds to watch
+    sync() {
+      const app = window.ReaderApp;
+      if (app && app.setAlerts) { try { app.setAlerts(JSON.stringify(Alerts.feeds().map(f => ({ id: f.id, url: f.url, title: f.title })))); } catch (e) { /* older app */ } }
+    },
+    async ask() {
+      if (window.ReaderApp) return true;
+      if (!("Notification" in window)) { toast("This browser can't show notifications"); return false; }
+      if (Notification.permission === "granted") return true;
+      const p = await Notification.requestPermission();
+      if (p !== "granted") toast("Notifications are blocked for BT Feeder in this browser's settings");
+      return p === "granted";
+    },
+    async flush() {
+      const keys = Alerts.queue.splice(0);
+      // In the app, its background check sends the alerts
+      if (!keys.length || (window.ReaderApp && window.ReaderApp.setAlerts) || !("Notification" in window) || Notification.permission !== "granted") return;
+      if (document.visibilityState === "visible") return;
+      const hide = hider();
+      const posts = keys.map(k => S.items.get(k)).filter(i => i && !i.read && !hide(i)).sort((a, b) => b.date - a.date);
+      if (!posts.length) return;
+      const first = posts[0], f = feedById(first.feedId) || { title: "BT Feeder" };
+      const feeds = [...new Set(posts.map(p => (feedById(p.feedId) || {}).title).filter(Boolean))];
+      const title = posts.length === 1 ? f.title : posts.length + " new posts";
+      const body = posts.length === 1 ? first.title : feeds.slice(0, 3).join(", ") + (feeds.length > 3 ? " and more" : "") + ": " + first.title;
+      const opts = { body, tag: "bt-posts", icon: "icons/icon-192.png", data: { open: posts.length === 1 ? first.key : "" } };
+      try {
+        const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+        if (reg) await reg.showNotification(title, opts);
+        else { const n = new Notification(title, opts); n.onclick = () => { focus(); if (opts.data.open) openArticle(opts.data.open); n.close(); }; }
+      } catch (e) { /* no notifications here */ }
+    }
+  };
+  setInterval(() => {
+    const feeds = Alerts.feeds();
+    if (feeds.length && !window.ReaderApp && !S.refreshing) refresh(feeds, { quiet: true });
+  }, 15 * 60000);
+  // A tapped notification (service worker) or the Android app: open that post, or that feed
+  function openFromOutside(what) {
+    if (!what) return;
+    if (S.items.has(what)) openArticle(what);
+    else if (/^(feed|group|smart):/.test(what) || ["today", "later", "starred"].includes(what)) selectView(what);
+  }
+  window.ReaderOpen = openFromOutside;
+  if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.open != null) openFromOutside(e.data.open); });
+
+  async function setNotify(f, on) {
+    if (on && !(await Alerts.ask())) return false;
+    if (on) f.notify = true; else delete f.notify;
+    saveFeeds();
+    Alerts.sync();
+    renderFeeds();
+    return true;
+  }
+
+  function alertsMenu() {
+    const items = [];
+    const groups = groupNames();
+    const feedItem = (f) => ({ label: f.title, on: !!f.notify, keep: true, fn: async (b) => { if (await setNotify(f, !f.notify)) b.classList.toggle("on", !!f.notify); } });
+    for (const g of groups) {
+      const fs = groupFeeds(g);
+      items.push({ node: el("h3", "mmhead", g) });
+      items.push({ label: "Every feed in " + g, on: fs.every(f => f.notify), keep: true, fn: async (b) => {
+        const on = !fs.every(f => f.notify);
+        if (on && !(await Alerts.ask())) return;
+        fs.forEach(f => { if (on) f.notify = true; else delete f.notify; });
+        saveFeeds(); Alerts.sync(); renderFeeds();
+        b.classList.toggle("on", on);
+        for (const x of b.parentNode.querySelectorAll(".mmitem.tick")) { const f = fs.find(y => y.title === x.firstChild.textContent); if (f) x.classList.toggle("on", on); }
+      } });
+      fs.forEach(f => items.push(feedItem(f)));
+    }
+    const loose = S.feeds.filter(f => !f.group);
+    if (loose.length && groups.length) items.push({ node: el("h3", "mmhead", "Not in a group") });
+    loose.forEach(f => items.push(feedItem(f)));
+    menu("Post alerts", window.ReaderApp ? "A notification when these feeds post (checked about every 15 minutes, even with the app closed)." : "A notification when these feeds post, while BT Feeder is open in this browser (a background tab counts). Install the Android app for alerts with it closed.", items);
+  }
+  const alertsLabel = () => { const n = Alerts.feeds().length; return n ? n + " feed" + (n === 1 ? "" : "s") : "Off"; };
+
+  // Feeds that are failing, or have gone quiet
+  function feedHealth() {
+    const latest = {};
+    for (const it of S.items.values()) if (!latest[it.feedId] || it.date > latest[it.feedId]) latest[it.feedId] = it.date;
+    const now = Date.now(), quietAfter = 60 * 86400000;
+    const failing = S.feeds.filter(f => f.error);
+    const quiet = S.feeds.filter(f => !f.error && (latest[f.id] ? now - latest[f.id] > quietAfter : now - (f.added || 0) > 7 * 86400000));
+    return { failing, quiet, latest };
+  }
+  const healthLabel = () => { const h = feedHealth(), n = h.failing.length + h.quiet.length; return n ? n + " to check" : "All good"; };
+  function healthMenu() {
+    const h = feedHealth();
+    const items = [];
+    const row = (f, why) => ({ label: f.title, hint: why, fn: () => setTimeout(() => openFeedDialog(f), 0) });
+    if (h.failing.length) {
+      items.push({ node: el("h3", "mmhead", "Not loading (" + h.failing.length + ")") });
+      h.failing.forEach(f => items.push(row(f, f.error)));
+    }
+    if (h.quiet.length) {
+      items.push({ node: el("h3", "mmhead", "Quiet for 2 months or more (" + h.quiet.length + ")") });
+      h.quiet.forEach(f => items.push(row(f, h.latest[f.id] ? "Last post " + new Date(h.latest[f.id]).toLocaleDateString(undefined, { dateStyle: "medium" }) : "No posts yet")));
+    }
+    const all = [...h.failing, ...h.quiet];
+    if (all.length > 1) items.push({ label: "Unfollow all " + all.length, danger: true, fn: async () => {
+      const r = await ask({ title: "Unfollow " + all.length + " feeds?", text: "Their saved posts go too (starred ones included).", ok: "Unfollow", danger: true });
+      if (r.action !== "ok") return;
+      for (const f of all) await removeFeed(f.id);
+      toast("Unfollowed " + all.length + " feeds");
+    } });
+    menu("Feed health", all.length ? "Tap a feed to edit it or unfollow it." : "Every feed is loading and has posted in the last 2 months.", items);
+  }
+
+  // ---------- Suggested feeds ----------
+
+  const CATALOG = [
+    ["News", [["BBC News · World", "https://feeds.bbci.co.uk/news/world/rss.xml"], ["The Guardian · World", "https://www.theguardian.com/world/rss"], ["NPR News", "https://feeds.npr.org/1001/rss.xml"], ["Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"]]],
+    ["Tech", [["The Verge", "https://www.theverge.com/rss/index.xml"], ["Ars Technica", "https://feeds.arstechnica.com/arstechnica/index"], ["Hacker News", "https://hnrss.org/frontpage"], ["TechCrunch", "https://techcrunch.com/feed/"]]],
+    ["Gaming", [["Polygon", "https://www.polygon.com/rss/index.xml"], ["Rock Paper Shotgun", "https://www.rockpapershotgun.com/feed"], ["PC Gamer", "https://www.pcgamer.com/rss/"], ["Eurogamer", "https://www.eurogamer.net/feed"]]],
+    ["Science", [["Quanta Magazine", "https://www.quantamagazine.org/feed/"], ["ScienceDaily", "https://www.sciencedaily.com/rss/all.xml"], ["NASA", "https://www.nasa.gov/feed/"], ["New Scientist", "https://www.newscientist.com/feed/home/"]]],
+    ["Sport", [["BBC Sport", "https://feeds.bbci.co.uk/sport/rss.xml"], ["ESPN", "https://www.espn.com/espn/rss/news"], ["The Guardian · Football", "https://www.theguardian.com/football/rss"]]],
+    ["Design & web", [["Smashing Magazine", "https://www.smashingmagazine.com/feed/"], ["Dezeen", "https://www.dezeen.com/feed/"], ["Codrops", "https://tympanus.net/codrops/feed/"]]]
+  ];
+  const followedHosts = () => new Set(S.feeds.flatMap(f => [host(f.url), host(f.siteUrl || "")]).filter(Boolean));
+  const notFollowed = (list) => { const hs = followedHosts(), urls = new Set(S.feeds.map(f => f.url)); return list.filter(([, u]) => !urls.has(u) && !hs.has(host(u))); };
+  let suggestTopic = 0;
+  function renderSuggest() {
+    const box = $("add-suggest");
+    box.textContent = "";
+    if ($("add-url").value.trim()) return;
+    box.append(el("h3", null, "Suggestions"));
+    const chips = el("div", "gchips");
+    CATALOG.forEach(([name], i) => { const b = el("button", "gchip" + (i === suggestTopic ? " active" : ""), name); b.type = "button"; b.onclick = () => { suggestTopic = i; renderSuggest(); }; chips.append(b); });
+    box.append(chips);
+    const list = notFollowed(CATALOG[suggestTopic][1]);
+    const ul = el("div", "sglist");
+    if (!list.length) ul.append(el("p", "hint", "You follow all of these."));
+    for (const [name, url] of list) ul.append(suggestBtn(name, url));
+    box.append(ul);
+  }
+  function suggestBtn(name, url) {
+    const b = el("button", "sgitem");
+    b.type = "button";
+    const img = el("img"); img.alt = ""; img.referrerPolicy = "no-referrer"; img.loading = "lazy";
+    img.src = "https://icons.duckduckgo.com/ip3/" + host(url).replace(/^(feeds|rss)\./, "") + ".ico";
+    img.onerror = () => img.remove();
+    const txt = el("span"); txt.append(el("b", null, name), el("small", null, host(url)));
+    b.append(img, txt, el("span", "sgplus", "+"));
+    b.onclick = () => followUrl(url);
+    return b;
+  }
+  // Fill in the Follow box with an address and look for its feed
+  function followUrl(url) {
+    if (!$("add-dialog").open) openAddDialog();
+    $("add-url").value = url;
+    $("add-url").dispatchEvent(new Event("input"));
+    $("add-form").requestSubmit();
+  }
+  $("add-url").addEventListener("input", renderSuggest);
+  // On a feed's page: other feeds on the same topic
+  function likeThis(f) {
+    const h = host(f.url), hs = host(f.siteUrl || "");
+    const topic = CATALOG.find(([, list]) => list.some(([, u]) => host(u) === h || (hs && host(u).replace(/^(feeds|rss)\./, "") === hs)));
+    if (!topic) return null;
+    const list = notFollowed(topic[1]).slice(0, 4);
+    if (!list.length) return null;
+    const box = el("div", "likethis");
+    box.append(el("h3", null, "More like this"));
+    const row = el("div", "sglist");
+    for (const [name, url] of list) row.append(suggestBtn(name, url));
+    box.append(row);
+    return box;
+  }
+
+  // Shared to BT Feeder (Android's Share menu, or the installed web app's): follow that address
+  function followShared(text) {
+    const m = /https?:\/\/[^\s<>"]+/.exec(text || "");
+    const v = m ? m[0] : (text || "").trim();
+    if (!v) return;
+    setTimeout(() => { openAddDialog(); $("add-url").value = v; $("add-url").dispatchEvent(new Event("input")); }, 0);
+  }
+  window.ReaderFollow = followShared;
+
+  // ---------- Podcasts: Up next, sleep timer, skip silence ----------
+
+  const podQueue = () => (Array.isArray(S.settings.podQueue) ? S.settings.podQueue : []).filter(k => S.items.has(k));
+  function setQueue(list) { S.settings.podQueue = list; saveSettings(); if (S.view === "podcasts" && !document.body.classList.contains("reading")) setTimeout(() => renderList(true), 0); }
+  function toggleQueue(it) {
+    const q = podQueue();
+    const on = !q.includes(it.key);
+    setQueue(on ? [...q, it.key] : q.filter(k => k !== it.key));
+    toast(on ? "Added to Up next" : "Removed from Up next");
+    if (S.view === "podcasts") renderList(true);
+  }
+  function upNextStrip(top) {
+    const q = podQueue();
+    if (!q.length) return;
+    const box = el("div", "upnext");
+    box.append(el("h3", null, "Up next · " + q.length));
+    q.forEach((k, i) => {
+      const it = S.items.get(k), f = feedById(it.feedId) || { title: "" };
+      const row = el("div", "unrow");
+      const t = el("button", "untitle"); t.type = "button";
+      t.append(el("b", null, it.title), el("small", null, f.title));
+      t.onclick = () => podPlay(it);
+      const up = el("button", "icon", "↑"); up.type = "button"; up.title = "Move up"; up.setAttribute("aria-label", "Move up"); up.disabled = !i;
+      up.onclick = () => { const l = podQueue(); l.splice(i - 1, 0, l.splice(i, 1)[0]); setQueue(l); renderList(true); };
+      const x = el("button", "icon", "✕"); x.type = "button"; x.title = "Remove from Up next"; x.setAttribute("aria-label", x.title);
+      x.onclick = () => { setQueue(podQueue().filter(y => y !== k)); renderList(true); };
+      row.append(t, up, x);
+      box.append(row);
+    });
+    top.append(box);
+  }
+  // An episode finished: the next one in Up next plays (unless the sleep timer said to stop here)
+  function playNextQueued() {
+    const q = podQueue().filter(k => !Pod.item || k !== Pod.item.key);
+    if (!q.length) return false;
+    const it = S.items.get(q[0]);
+    setQueue(q.slice(1));
+    setTimeout(() => podPlay(it), 800);
+    toast("Up next: " + it.title.slice(0, 60));
+    return true;
+  }
+
+  // Sleep timer: pauses whatever is playing (podcast or music) after a while, or at the end of the episode / song
+  const Sleep = { until: 0, end: false, timer: 0 };
+  function setSleep(min) {
+    clearTimeout(Sleep.timer);
+    Sleep.until = 0; Sleep.end = false;
+    if (min === "end") Sleep.end = true;
+    else if (min) { Sleep.until = Date.now() + min * 60000; Sleep.timer = setTimeout(sleepNow, min * 60000); }
+    sleepUi();
+    if (min) toast(min === "end" ? "Stops at the end of this " + (Pod.item ? "episode" : "song") : "Stops in " + min + " minutes");
+  }
+  function sleepNow() {
+    Sleep.until = 0; Sleep.end = false;
+    if (Pod.item && Pod.playing) podToggle();
+    Music.pause();
+    sleepUi();
+    toast("Sleep timer: stopped");
+  }
+  const sleepLabel = () => Sleep.end ? "At the end of this " + (Pod.item ? "episode" : "song") : Sleep.until ? Math.max(1, Math.round((Sleep.until - Date.now()) / 60000)) + " min left" : "Off";
+  function sleepUi() { $("pb-more").classList.toggle("on", !!(Sleep.until || Sleep.end)); }
+  function sleepMenu() {
+    const cur = Sleep.end ? "end" : Sleep.until ? "time" : 0;
+    menu("Sleep timer", cur ? sleepLabel() : "Pause what's playing after…", [
+      ...[5, 15, 30, 45, 60, 90].map(m => ({ label: m + " minutes", fn: () => setSleep(m) })),
+      { label: "End of this " + (Pod.item ? "episode" : "song"), on: Sleep.end, fn: () => setSleep("end") },
+      cur ? { label: "Turn off the sleep timer", danger: true, fn: () => { setSleep(0); toast("Sleep timer off"); } } : null
+    ]);
+  }
+  // Music asks at the end of each song whether to stop there
+  const sleepAtEnd = () => { if (!Sleep.end) return false; Sleep.end = false; sleepUi(); toast("Sleep timer: stopped"); return true; };
+
+  // Skip silence: while an episode plays as audio (YouTube fallback), quiet stretches play at 3× speed
+  function silenceSkipper(a) {
+    let ctx = null, an = null, buf = null, quiet = 0, fast = false, last = 0, failed = false;
+    const sk = { saved: 0, stop() { clearInterval(iv); if (ctx) ctx.close().catch(() => {}); } };
+    const start = () => {
+      if (ctx) { ctx.resume().catch(() => {}); return; }
+      if (failed || !a.crossOrigin) return;
+      try {
+        ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = ctx.createMediaElementSource(a);
+        an = ctx.createAnalyser();
+        an.fftSize = 2048;
+        src.connect(an);
+        an.connect(ctx.destination);
+        buf = new Float32Array(an.fftSize);
+      } catch (e) { failed = true; ctx = null; }
+    };
+    a.addEventListener("play", start);
+    const iv = setInterval(() => {
+      const now = performance.now(), dt = last ? now - last : 0;
+      last = now;
+      if (!ctx || a.paused || !S.settings.skipSilence) { if (fast) { fast = false; a.playbackRate = Pod.rate; } quiet = 0; return; }
+      an.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / buf.length);
+      if (rms < 0.012) {
+        quiet += dt;
+        if (quiet > 300 && !fast) { fast = true; a.playbackRate = Math.max(3, Pod.rate); }
+        if (fast) sk.saved += dt / 1000 * (a.playbackRate / Pod.rate - 1);
+      } else {
+        quiet = 0;
+        if (fast) { fast = false; a.playbackRate = Pod.rate; }
+      }
+    }, 80);
+    return sk;
+  }
+
+  function podMoreMenu() {
+    const q = podQueue();
+    const skip = !!S.settings.skipSilence;
+    menu("Player", Pod.item ? Pod.item.title : "", [
+      { label: "Sleep timer", hint: sleepLabel(), fn: () => setTimeout(sleepMenu, 0) },
+      { label: "Skip silence", on: skip, hint: !skip ? "Quiet parts play at 3× speed (when episodes play as audio, with YouTube fallback set)" : Pod.mode === "yt" ? "Works when episodes play as audio: set YouTube fallback in Settings" : Pod.skipper ? "Saved " + hms(Pod.skipper.saved) + " on this episode" : "On from the next episode", keep: true, fn: (b) => {
+        S.settings.skipSilence = !S.settings.skipSilence; saveSettings();
+        b.classList.toggle("on", !!S.settings.skipSilence);
+        if (S.settings.skipSilence && Pod.item && Pod.mode === "audio" && !Pod.skipper) toast("Skips silence from the next episode");
+      } },
+      { node: el("h3", "mmhead", q.length ? "Up next" : "Up next is empty: tap ≡+ on an episode in Podcasts") },
+      ...q.map(k => { const it = S.items.get(k); return { label: it.title, hint: (feedById(it.feedId) || {}).title, fn: () => podPlay(it) }; }),
+      q.length ? { label: "Clear Up next", danger: true, fn: () => { setQueue([]); if (S.view === "podcasts") renderList(true); } } : null
+    ]);
+  }
+  $("pb-more").onclick = podMoreMenu;
+
+
   // ---------- Views / navigation ----------
 
   function selectView(view) {
     if (document.body.classList.contains("insettings")) { closeSettings(); if (history.state && history.state.settings) history.replaceState(null, ""); }
+    if (view !== "starred" && S.view === "starred") S.starTag = "";
     S.view = view;
     S.current = null;
     document.body.classList.remove("reading");
@@ -2694,6 +3572,7 @@
     const starredN = counts().starred, likedN = Music.likedCount();
     section("Favourites", [
       row("Starred posts", "Posts you starred, kept even after their feed drops them", { value: String(starredN), go: () => selectView("starred") }),
+      row("Read later", "Posts you saved to read later", { value: String(counts().later), go: () => selectView("later") }),
       row("Liked songs", "Songs you liked in Music", { value: String(likedN), go: () => { Music.openTab("liked"); selectView("music"); } })
     ]);
     section("Appearance", [
@@ -2702,9 +3581,16 @@
       row("Hide YouTube Shorts", "Keep short vertical videos out of the timeline", { toggle: onOff(settingValue("shorts-btn")), go: click("shorts-btn") })
     ]);
     section("Reading", [
+      row("Article text", "Text size and font of open posts", { value: textLabel(), go: textMenu }),
+      row("Today", "A digest of the last 24 hours: up to 3 posts from each feed", { go: () => selectView("today") }),
       row("Mark read while scrolling", "A post you scroll past counts as read", { toggle: onOff(settingValue("scrollread-btn")), go: click("scrollread-btn") }),
       row("Hide read posts", "Read posts leave the timeline at the next refresh", { toggle: !!S.settings.unreadOnly, go: () => { S.settings.unreadOnly = !S.settings.unreadOnly; saveSettings(); renderList(true); } }),
       groupNames().length ? row("Groups tab", "Choose which groups appear in the Groups tab", { value: tabGroups().length + " of " + groupNames().length, go: () => openGroupsDialog() }) : null
+    ]);
+    section("Alerts and feeds", [
+      row("Post alerts", "A notification when chosen feeds post", { value: alertsLabel(), go: alertsMenu }),
+      row("Feed health", "Feeds that fail to load, or haven't posted in months", { value: healthLabel(), go: healthMenu }),
+      smartList().length ? row("Saved searches", "Search, then “Save this search” to add one", { value: String(smartList().length), go: () => { closeSettings(); openDrawer(); } }) : null
     ]);
     section("Filtering", [
       row("Muted words", "Hide posts containing these words, everywhere", { value: settingValue("muted-btn"), go: click("muted-btn") }),
@@ -2712,7 +3598,9 @@
     ]);
     section("YouTube & podcasts", [
       row("YouTube API key", "Reads YouTube channels and video lengths (needed for Podcasts)", { value: settingValue("ytkey-btn"), go: click("ytkey-btn") }),
-      row("YouTube fallback", "Your own Invidious server, for videos that won't play and audio-only podcasts", { value: settingValue("invidious-btn"), go: click("invidious-btn") })
+      row("YouTube fallback", "Your own Invidious server, for videos that won't play and audio-only podcasts", { value: settingValue("invidious-btn"), go: click("invidious-btn") }),
+      row("Skip silence in podcasts", "Quiet parts play at 3× speed (episodes played as audio, with YouTube fallback)", { toggle: !!S.settings.skipSilence, go: () => { S.settings.skipSilence = !S.settings.skipSilence; saveSettings(); } }),
+      row("Sleep timer", "Pause the podcast or music after a while", { value: sleepLabel(), go: sleepMenu })
     ]);
     section("Reddit", [
       row("Reddit Client ID", "Read subreddits through Reddit's API (your own app) instead of RSS", { value: settingValue("reddit-btn"), go: click("reddit-btn") })
@@ -2750,7 +3638,7 @@
   $("settings-back").onclick = () => { if (history.state && history.state.settings) history.back(); else closeSettings(); };
   // Redraw when a setting changes (its hidden control's label changes), or a settings dialog closes
   new MutationObserver(() => { if (document.body.classList.contains("insettings")) renderSettings(); }).observe($("sidefoot"), { subtree: true, childList: true, characterData: true });
-  for (const d of ["ask-dialog", "blocked-dialog", "groups-dialog", "account-dialog"]) $(d) && $(d).addEventListener("close", () => { if (document.body.classList.contains("insettings")) setTimeout(renderSettings, 0); });
+  for (const d of ["ask-dialog", "blocked-dialog", "groups-dialog", "account-dialog", "a-menu"]) $(d) && $(d).addEventListener("close", () => { if (document.body.classList.contains("insettings")) setTimeout(renderSettings, 0); });
 
   // ---------- Dialogs ----------
 
@@ -2766,6 +3654,7 @@
     addMessage("");
     $("add-submit").disabled = false;
     $("add-submit").textContent = "Follow";
+    renderSuggest();
     $("add-dialog").showModal();
     $("add-url").focus();
   }
@@ -2902,6 +3791,17 @@
     $("pod-opts").hidden = !YT_FEED.test(f.url);
     $("feed-podcast").checked = !!f.podcast;
     $("feed-podmin").value = f.podMin || 60;
+    $("feed-notify").checked = !!f.notify;
+    $("feed-full").checked = !!f.fullText;
+    const sn = $("feed-snooze");
+    sn.querySelector('option[value="keep"]')?.remove();
+    if (f.snoozeUntil > Date.now()) {
+      const o = el("option", null, "Snoozed until " + new Date(f.snoozeUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+      o.value = "keep";
+      sn.prepend(o);
+      sn.querySelector('option[value=""]').textContent = "Unsnooze";
+      sn.value = "keep";
+    } else { sn.querySelector('option[value=""]').textContent = "Not snoozed"; sn.value = ""; }
     $("feed-error").textContent = f.error ? "Last refresh: " + f.error : "";
     $("feed-error").hidden = !f.error;
     $("feed-dialog").showModal();
@@ -2915,6 +3815,9 @@
     if (!editing.group) delete editing.group;
     if (editing.group && $("feed-grouponly").checked) editing.groupOnly = true; else delete editing.groupOnly;
     if ($("feed-priority").checked) editing.priority = true; else delete editing.priority;
+    if ($("feed-full").checked) editing.fullText = true; else delete editing.fullText;
+    if ($("feed-snooze").value !== "keep") snoozeFor(editing, +$("feed-snooze").value || 0);
+    if ($("feed-notify").checked !== !!editing.notify) setNotify(editing, $("feed-notify").checked);
     const filters = { mute: $("flt-mute").value.trim(), only: $("flt-only").value.trim(), mediaOnly: $("flt-media").checked, textOnly: $("flt-text").checked,
       noReposts: !!editing.x && $("flt-reposts").checked, noReplies: !!editing.x && $("flt-replies").checked };
     if (hasFilters({ filters })) editing.filters = filters; else delete editing.filters;
@@ -3080,6 +3983,7 @@
       const goto = e.target.closest("[data-view]");
       if (goto) return selectView(goto.dataset.view);
       if (e.target.closest(".podnotes")) return openArticle(it.key);
+      if (e.target.closest(".podq")) return toggleQueue(it);
       return podPlay(it);
     }
     if (e.target.closest(".quote")) return openQuote(it);
@@ -3089,6 +3993,7 @@
     const act = e.target.closest(".pact");
     if (act) {
       if (act.classList.contains("star")) setStar(it, !it.star);
+      else if (act.classList.contains("later")) setLater(it, !it.later, true);
       else if (act.classList.contains("read")) setRead(it, !it.read);
       else if (act.classList.contains("share")) share(it);
       return;
@@ -3208,6 +4113,8 @@
       return;
     }
     if (S.view === "music" && !document.body.classList.contains("reading")) return Music.key(e);
+    // A popup is open: its keys are its own (Escape closes just the popup)
+    if (document.querySelector("dialog[open]")) return;
     if (e.target.closest("input, textarea, dialog") || e.metaKey || e.ctrlKey || e.altKey) {
       if (e.key === "Escape" && e.target.id === "search") { showSearch(false); e.target.blur(); }
       return;
@@ -3218,6 +4125,10 @@
       case "k": case "ArrowUp": if (e.key === "k" || document.body.classList.contains("reading")) { step(-1); e.preventDefault(); } break;
       case "s": if (it) setStar(it, !it.star); break;
       case "m": if (it) setRead(it, !it.read); break;
+      case "b": if (it) setLater(it, !it.later, true); break;
+      case "l": if (document.body.classList.contains("reading")) listen(); break;
+      case "f": if (it && document.body.classList.contains("reading")) { const f = feedById(it.feedId) || {}; if (RM.full) { RM.full = false; openArticle(it.key); } else if (canFull(it, f)) loadFull(it, f); } break;
+      case "t": if (document.body.classList.contains("reading")) { if (RM.tr) { RM.tr = null; openArticle(S.current); } else translateOpen(); } break;
       case "o": case "v": if (it && it.link) window.open(it.link, "_blank", "noopener"); break;
       case "r": refreshView(); break;
       case "a": openAddDialog(); e.preventDefault(); break;
@@ -3227,7 +4138,7 @@
   });
 
   // Coming back to the app after a while counts as opening it again
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshStale(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { wakeSnoozed(); refreshStale(); } });
 
   // ---------- Updating the Android app from inside it ----------
   // The app checks the build number published next to its APK (on launch, at most every 6 hours, and from
@@ -3322,7 +4233,8 @@
     async setSettings(s) {
       S.settings = s;
       await saveSettings();
-      applyTheme(); applyShorts(); applyScrollRead(); applyPreviews(); applyInvidious(); applyYtKey(); applyBlocked(); applyMuted(); applyReddit();
+      applyTheme(); applyShorts(); applyScrollRead(); applyPreviews(); applyInvidious(); applyYtKey(); applyBlocked(); applyMuted(); applyReddit(); applyReading();
+      renderFeeds();
       renderCounts();
       renderList(true);
     },
@@ -3349,12 +4261,24 @@
       let it = S.items.get(key);
       if (!it && star && data) {
         it = { ...data, read: true, readAt: 0, star: true, seen: Date.now(), pos: 0, dur: 0, watched: false };
+        if (!it.note) delete it.note;
+        if (!it.tags || !it.tags.length) delete it.tags;
         delete it.starredAt;
         S.items.set(key, it);
         saveItems([it]);
         if (S.view === "starred") renderList(true);
         renderCounts();
         return;
+      }
+      if (it && star && data) {
+        // Note and tags edited on another device
+        const note = data.note || "", tags = data.tags || [];
+        if (note !== (it.note || "") || JSON.stringify(tags) !== JSON.stringify(it.tags || [])) {
+          if (note) it.note = note; else delete it.note;
+          if (tags.length) it.tags = tags; else delete it.tags;
+          saveItems([it]);
+          if (it.star) { const row = document.querySelector('.post[data-key="' + CSS.escape(it.key) + '"]'); if (row) row.replaceWith(itemRow(it)); }
+        }
       }
       if (it && it.star !== star) { setStar(it, star); if (S.view === "starred") renderList(true); }
     },
@@ -3395,13 +4319,23 @@
     applyReddit();
     applyInvidious();
     applyYtKey();
+    applyReading();
+    wakeSnoozed();
     renderFeeds();
     renderList();
     podDurations();
+    Alerts.sync();
     refreshStale();
     Account.init(accountApi);
     autoCheck();
-    Music.init({ el, toast, ask, fetchBatch, tellApp, selectMusic: () => selectView("music"),
+    // Opened from a share (?url= / ?text=, or ?follow=), or from a notification (?open=)
+    const params = new URLSearchParams(location.search);
+    const shared = params.get("follow") || params.get("url") || params.get("text") || params.get("title");
+    const opening = params.get("open");
+    if (shared || opening) history.replaceState(history.state, "", location.pathname);
+    if (shared) followShared([params.get("url"), params.get("text"), params.get("follow"), params.get("title")].filter(Boolean).join(" "));
+    if (opening) openFromOutside(opening);
+    Music.init({ el, toast, ask, fetchBatch, tellApp, selectMusic: () => selectView("music"), sleepAtEnd, sleepMenu, sleepLabel,
       stopOthers: () => { stopPlayer(); if (Pod.item) $("pb-close").click(); } });
     if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
   }
