@@ -34,6 +34,10 @@ the people button at the left of the top bar.
   when you're caught up) shows them again; Starred always shows everything you starred.
 - **Pull to refresh:** pull down at the top of the timeline (touch), or keep scrolling up at the top (mouse /
   trackpad). The refresh button does the same.
+- Each feed / account can be refreshed once every 30 minutes (`REFRESH_EVERY` in `js/app.js`); feeds refreshed more
+  recently are skipped. Once every feed in view is refreshed, the result message (and any refresh tried before
+  then) says how long until you can refresh again. A feed
+  whose last refresh failed doesn't count: it can be tried again straight away.
 - A background refresh (opening the app after 30 minutes) doesn't move the timeline while you're scrolled down; it
   shows a "↑ N new posts" pill instead.
 
@@ -250,6 +254,9 @@ The **Music** tab plays songs from a folder on your device.
   automated use are used (`NITTER_ALLOWED` in `js/app.js`, also the fallback when d420.net is unreachable).
 - If an account's server stops working, the next refresh moves it to another one. Posts are stored by their X post id
   and link to x.com, so switching servers never duplicates them.
+- **Opening a post** (the open button, its title, "Read on", `o`, a quoted post, or a post link inside another post)
+  takes you to it on a Nitter server rather than x.com: the account's own server, or else the best working one.
+  Sharing still uses the x.com link, so it works for anyone.
 - **Videos and GIFs:** Nitter's feed has no video file, only a thumbnail labelled "Video". When you press play,
   BT Feeder loads the post's Nitter page (one Function request, three servers tried) and plays the `.mp4` it links on
   X's video server in BT Feeder's own player: just the video, resumable, GIFs looping silently. The address is saved,

@@ -7,6 +7,7 @@
   const API_URL = new URL("fetch", document.baseURI).href;
   const REDDIT_API = new URL("reddit", document.baseURI).href;
   const BATCH = 45;                 // feeds per call; matches MAX_URLS in the function
+  const REFRESH_EVERY = 30;         // a feed / account can be refreshed by hand once this many minutes (failures don't count)
   const STALE_MIN = 30;             // opening the reader refreshes feeds older than this
   const KEEP_PER_FEED = 300;        // older articles beyond this are dropped (starred ones are kept)
   const PAGE = 60;                  // articles rendered at a time in the list
@@ -291,7 +292,14 @@
   // quietly when they arrive (with the "N new posts" pill if you've scrolled down)
   const REFRESH_WAIT = 4000;
 
-  async function refresh(feeds, { quiet } = {}) {
+  // Minutes until these feeds can be refreshed by hand again (all of them refreshed fine within REFRESH_EVERY), or 0
+  function refreshWait(feeds) {
+    const now = Date.now(), wait = REFRESH_EVERY * 60000;
+    if (!feeds.length || feeds.some(f => f.error || !f.lastOk || now - f.lastOk >= wait)) return 0;
+    return Math.max(1, Math.ceil(Math.min(...feeds.map(f => f.lastOk + wait - now)) / 60000));
+  }
+
+  async function refresh(feeds, { quiet, view } = {}) {
     if (S.refreshing || !feeds.length) return;
     S.refreshing = true;
     // X accounts: on a main server while one is working (back from the backup as soon as one is), and straight
@@ -371,13 +379,16 @@
       const added = visibleNew(counted);
       const failNote = failed ? " · " + failed + " feed" + (failed === 1 ? "" : "s") + " failed" : "";
       const lateNote = late ? " · " + Math.max(1, waiting) + " still loading" : "";
+      // Every feed in view is now refreshed: say when the next refresh is possible
+      const nextIn = !quiet && !late && view ? refreshWait(view) : 0;
+      const waitNote = nextIn ? " · Refresh again in " + nextIn + " min" : "";
       if (S.view === "podcasts" && !quiet) {
         // Count new episodes only (videos over the channel's minimum length), once their lengths are known
         await podDurations();
         const pods = podFeeds();
         const n = counted.map(k => S.items.get(k)).filter(i => i && pods.has(i.feedId) && isPodItem(i, pods.get(i.feedId))).length;
-        toast((n ? n + " new podcast" + (n === 1 ? "" : "s") : "No new podcasts") + failNote + lateNote);
-      } else if (!quiet || added) toast((added ? added + " new post" + (added === 1 ? "" : "s") : "No new posts") + failNote + lateNote);
+        toast((n ? n + " new podcast" + (n === 1 ? "" : "s") : "No new podcasts") + failNote + lateNote + waitNote);
+      } else if (!quiet || added) toast((added ? added + " new post" + (added === 1 ? "" : "s") : "No new posts") + failNote + lateNote + waitNote);
       endPull();
       renderFeeds();
       if (!quiet) { S.keep.clear(); hideNewPill(); renderList(); }
@@ -440,6 +451,7 @@
     if (f.x) Parse.xify(parsed, f.x);
     tidy(parsed, f.url);
     f.error = "";
+    f.lastOk = Date.now();
     // (Reddit feeds keep their name: its API and its RSS feed name a subreddit differently)
     if (!f.customTitle && parsed.title && !(Parse.isReddit(f.url) && f.title)) f.title = parsed.title;
     if (parsed.siteUrl) f.siteUrl = parsed.siteUrl;
@@ -466,6 +478,16 @@
     // Check the status page again sooner while the main servers are down
     nitterCache = { at: live.length ? Date.now() : Date.now() - 3300000, hosts, live, statusOk, known: [...new Set([...known, ...NITTER_ALLOWED, ...NITTER_BACKUP])] };
     return hosts;
+  }
+
+  // X posts open on a Nitter server (the account's own one, or the best working one) instead of x.com
+  const X_POST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15}|i)\/status\/(\d+)/;
+  function viewLink(u, f) {
+    const m = X_POST.exec(u || "");
+    if (!m) return u;
+    const h = (f && f.x && NITTER_ALLOWED.concat(NITTER_BACKUP, nitterCache ? nitterCache.known : []).includes(host(f.url)) && host(f.url))
+      || (nitterCache && nitterCache.hosts[0]) || NITTER_ALLOWED[0];
+    return "https://" + h + "/" + m[1] + "/status/" + m[2];
   }
 
   // A link to an account on a Nitter server (xitter.gq/xbox): treat it as that X account, so it can move servers
@@ -1217,9 +1239,9 @@
     acts.append(star, later, actionBtn("share", "share", "Share"));
     if (it.link) {
       const a = el("a", "pact open");
-      a.href = it.link; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.href = viewLink(it.link, f); a.target = "_blank"; a.rel = "noopener noreferrer";
       a.innerHTML = ICONS.open;
-      a.title = "Open on " + (host(it.link) || "the site");
+      a.title = "Open on " + (host(a.href) || "the site");
       a.setAttribute("aria-label", a.title);
       acts.append(a);
     }
@@ -1522,7 +1544,7 @@
     const h = el("h1");
     if (it.link) {
       const a = el("a", null, it.title);
-      a.href = it.link; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.href = viewLink(it.link, f); a.target = "_blank"; a.rel = "noopener noreferrer";
       h.append(a);
     } else h.textContent = it.title;
     const by = el("p", "byline", [it.author, it.date ? new Date(it.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ""].filter(Boolean).join(" · "));
@@ -1550,12 +1572,12 @@
     if (f.fullText && !it.full && canFull(it, f) && !feedHasAll(it)) loadFull(it, f, true);
     if (it.quote) art.append(quoteEl(it, true, textOnly));
     if (it.link) {
-      const more = el("a", "btn readmore", (it.video && it.video.kind === "youtube" ? "Watch on " : "Read on ") + (host(it.link) || "the site"));
-      more.href = it.link; more.target = "_blank"; more.rel = "noopener noreferrer";
+      const more = el("a", "btn readmore", (it.video && it.video.kind === "youtube" ? "Watch on " : "Read on ") + (host(viewLink(it.link, f)) || "the site"));
+      more.href = viewLink(it.link, f); more.target = "_blank"; more.rel = "noopener noreferrer";
       art.append(more);
     }
     $("reader-scroll").scrollTop = 0;
-    $("open-btn").href = it.link || "#";
+    $("open-btn").href = viewLink(it.link, f) || "#";
     $("open-btn").hidden = !it.link;
     if (!it.virtual) setRead(it, true);
     syncReaderButtons(it);
@@ -1715,9 +1737,9 @@
       wrap.classList.add("blocked");
       const note = el("div", "blocked-note");
       note.append(el("b", null, "X's video player didn't load"),
-        el("p", null, "Your browser's privacy protection or an ad blocker is probably blocking it. Allow this site in Brave Shields, Firefox's tracking protection or your blocker, or watch it on X."));
-      const go = el("a", "btn primary", "Watch on X");
-      go.href = it.link || "https://x.com/i/status/" + v.id; go.target = "_blank"; go.rel = "noopener noreferrer";
+        el("p", null, "Your browser's privacy protection or an ad blocker is probably blocking it. Allow this site in Brave Shields, Firefox's tracking protection or your blocker, or watch it on Nitter."));
+      const go = el("a", "btn primary", "Watch on Nitter");
+      go.href = viewLink(it.link || "https://x.com/i/status/" + v.id, feedById(it.feedId)); go.target = "_blank"; go.rel = "noopener noreferrer";
       note.append(go);
       wrap.append(note);
     }, 8000);
@@ -2587,6 +2609,16 @@
     if (Date.now() < heldUntil) return;
     accountMenu(t.dataset.xh);
   }, true);
+
+  // Any other link to an X post (inside a post's text, a reply, a thread) also opens on Nitter
+  const toNitter = (e) => {
+    const a = e.target.closest && e.target.closest("a[href]");
+    if (!a || !X_POST.test(a.href)) return;
+    const cur = S.current && S.items.get(S.current);
+    a.href = viewLink(a.href, cur && feedById(cur.feedId));
+  };
+  document.addEventListener("click", toNitter, true);
+  document.addEventListener("auxclick", toNitter, true);
 
   // Muted words, from the menu: posts containing any of them are hidden everywhere
   function applyMuted() { const n = words(S.settings.mutedWords).length; $("muted-btn").textContent = "Muted words: " + (n || "None"); }
@@ -4011,7 +4043,11 @@
   function refreshView() {
     const feeds = S.view.startsWith("feed:") ? [feedById(S.view.slice(5))].filter(Boolean) : S.view === "groups" ? groupFeeds(currentGroup()) : S.view.startsWith("group:") ? groupFeeds(S.view.slice(6)) : S.view === "podcasts" ? S.feeds.filter(f => f.podcast) : S.feeds;
     if (!feeds.length) { endPull(); return openAddDialog(); }
-    refresh(feeds);
+    // Each feed / account once every REFRESH_EVERY minutes; one whose last refresh failed can be tried again now
+    const mins = refreshWait(feeds);
+    if (mins) { endPull(); return toast("You can refresh again in " + mins + " min"); }
+    const wait = REFRESH_EVERY * 60000, now = Date.now();
+    refresh(feeds.filter(f => f.error || !f.lastOk || now - f.lastOk >= wait), { view: feeds });
   }
 
   // ---------- Pull to refresh (touch: pull down at the top; mouse / trackpad: keep scrolling up at the top) ----------
@@ -4129,7 +4165,7 @@
       case "l": if (document.body.classList.contains("reading")) listen(); break;
       case "f": if (it && document.body.classList.contains("reading")) { const f = feedById(it.feedId) || {}; if (RM.full) { RM.full = false; openArticle(it.key); } else if (canFull(it, f)) loadFull(it, f); } break;
       case "t": if (document.body.classList.contains("reading")) { if (RM.tr) { RM.tr = null; openArticle(S.current); } else translateOpen(); } break;
-      case "o": case "v": if (it && it.link) window.open(it.link, "_blank", "noopener"); break;
+      case "o": case "v": if (it && it.link) window.open(viewLink(it.link, feedById(it.feedId)), "_blank", "noopener"); break;
       case "r": refreshView(); break;
       case "a": openAddDialog(); e.preventDefault(); break;
       case "/": showSearch(true); e.preventDefault(); break;
