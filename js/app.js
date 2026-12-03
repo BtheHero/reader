@@ -7,6 +7,7 @@
   const API_URL = new URL("fetch", document.baseURI).href;
   const REDDIT_API = new URL("reddit", document.baseURI).href;
   const BATCH = 45;                 // feeds per call; matches MAX_URLS in the function
+  const REFRESH_EVERY = 30;         // a feed / account can be refreshed by hand once this many minutes (failures don't count)
   const STALE_MIN = 30;             // opening the reader refreshes feeds older than this
   const KEEP_PER_FEED = 300;        // older articles beyond this are dropped (starred ones are kept)
   const PAGE = 60;                  // articles rendered at a time in the list
@@ -440,6 +441,7 @@
     if (f.x) Parse.xify(parsed, f.x);
     tidy(parsed, f.url);
     f.error = "";
+    f.lastOk = Date.now();
     // (Reddit feeds keep their name: its API and its RSS feed name a subreddit differently)
     if (!f.customTitle && parsed.title && !(Parse.isReddit(f.url) && f.title)) f.title = parsed.title;
     if (parsed.siteUrl) f.siteUrl = parsed.siteUrl;
@@ -4031,7 +4033,15 @@
   function refreshView() {
     const feeds = S.view.startsWith("feed:") ? [feedById(S.view.slice(5))].filter(Boolean) : S.view === "groups" ? groupFeeds(currentGroup()) : S.view.startsWith("group:") ? groupFeeds(S.view.slice(6)) : S.view === "podcasts" ? S.feeds.filter(f => f.podcast) : S.feeds;
     if (!feeds.length) { endPull(); return openAddDialog(); }
-    refresh(feeds);
+    // Each feed / account once every REFRESH_EVERY minutes; one whose last refresh failed can be tried again now
+    const wait = REFRESH_EVERY * 60000, now = Date.now();
+    const due = feeds.filter(f => f.error || !f.lastOk || now - f.lastOk >= wait);
+    if (!due.length) {
+      endPull();
+      const mins = Math.max(1, Math.ceil(Math.min(...feeds.map(f => f.lastOk + wait - now)) / 60000));
+      return toast((feeds.length === 1 ? "Already up to date" : "All up to date") + ". You can refresh again in " + mins + " min");
+    }
+    refresh(due);
   }
 
   // ---------- Pull to refresh (touch: pull down at the top; mouse / trackpad: keep scrolling up at the top) ----------

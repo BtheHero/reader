@@ -34,6 +34,9 @@ the people button at the left of the top bar.
   when you're caught up) shows them again; Starred always shows everything you starred.
 - **Pull to refresh:** pull down at the top of the timeline (touch), or keep scrolling up at the top (mouse /
   trackpad). The refresh button does the same.
+- Each feed / account can be refreshed once every 30 minutes (`REFRESH_EVERY` in `js/app.js`); feeds refreshed more
+  recently are skipped, and if all of them were, a message says how long until you can refresh again. A feed whose
+  last refresh failed doesn't count: it can be tried again straight away.
 - A background refresh (opening the app after 30 minutes) doesn't move the timeline while you're scrolled down; it
   shows a "↑ N new posts" pill instead.
 
