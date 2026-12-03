@@ -468,6 +468,16 @@
     return hosts;
   }
 
+  // X posts open on a Nitter server (the account's own one, or the best working one) instead of x.com
+  const X_POST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15}|i)\/status\/(\d+)/;
+  function viewLink(u, f) {
+    const m = X_POST.exec(u || "");
+    if (!m) return u;
+    const h = (f && f.x && NITTER_ALLOWED.concat(NITTER_BACKUP, nitterCache ? nitterCache.known : []).includes(host(f.url)) && host(f.url))
+      || (nitterCache && nitterCache.hosts[0]) || NITTER_ALLOWED[0];
+    return "https://" + h + "/" + m[1] + "/status/" + m[2];
+  }
+
   // A link to an account on a Nitter server (xitter.gq/xbox): treat it as that X account, so it can move servers
   async function nitterUser(url) {
     let u;
@@ -1217,9 +1227,9 @@
     acts.append(star, later, actionBtn("share", "share", "Share"));
     if (it.link) {
       const a = el("a", "pact open");
-      a.href = it.link; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.href = viewLink(it.link, f); a.target = "_blank"; a.rel = "noopener noreferrer";
       a.innerHTML = ICONS.open;
-      a.title = "Open on " + (host(it.link) || "the site");
+      a.title = "Open on " + (host(a.href) || "the site");
       a.setAttribute("aria-label", a.title);
       acts.append(a);
     }
@@ -1522,7 +1532,7 @@
     const h = el("h1");
     if (it.link) {
       const a = el("a", null, it.title);
-      a.href = it.link; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.href = viewLink(it.link, f); a.target = "_blank"; a.rel = "noopener noreferrer";
       h.append(a);
     } else h.textContent = it.title;
     const by = el("p", "byline", [it.author, it.date ? new Date(it.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ""].filter(Boolean).join(" · "));
@@ -1550,12 +1560,12 @@
     if (f.fullText && !it.full && canFull(it, f) && !feedHasAll(it)) loadFull(it, f, true);
     if (it.quote) art.append(quoteEl(it, true, textOnly));
     if (it.link) {
-      const more = el("a", "btn readmore", (it.video && it.video.kind === "youtube" ? "Watch on " : "Read on ") + (host(it.link) || "the site"));
-      more.href = it.link; more.target = "_blank"; more.rel = "noopener noreferrer";
+      const more = el("a", "btn readmore", (it.video && it.video.kind === "youtube" ? "Watch on " : "Read on ") + (host(viewLink(it.link, f)) || "the site"));
+      more.href = viewLink(it.link, f); more.target = "_blank"; more.rel = "noopener noreferrer";
       art.append(more);
     }
     $("reader-scroll").scrollTop = 0;
-    $("open-btn").href = it.link || "#";
+    $("open-btn").href = viewLink(it.link, f) || "#";
     $("open-btn").hidden = !it.link;
     if (!it.virtual) setRead(it, true);
     syncReaderButtons(it);
@@ -1715,9 +1725,9 @@
       wrap.classList.add("blocked");
       const note = el("div", "blocked-note");
       note.append(el("b", null, "X's video player didn't load"),
-        el("p", null, "Your browser's privacy protection or an ad blocker is probably blocking it. Allow this site in Brave Shields, Firefox's tracking protection or your blocker, or watch it on X."));
-      const go = el("a", "btn primary", "Watch on X");
-      go.href = it.link || "https://x.com/i/status/" + v.id; go.target = "_blank"; go.rel = "noopener noreferrer";
+        el("p", null, "Your browser's privacy protection or an ad blocker is probably blocking it. Allow this site in Brave Shields, Firefox's tracking protection or your blocker, or watch it on Nitter."));
+      const go = el("a", "btn primary", "Watch on Nitter");
+      go.href = viewLink(it.link || "https://x.com/i/status/" + v.id, feedById(it.feedId)); go.target = "_blank"; go.rel = "noopener noreferrer";
       note.append(go);
       wrap.append(note);
     }, 8000);
@@ -2587,6 +2597,16 @@
     if (Date.now() < heldUntil) return;
     accountMenu(t.dataset.xh);
   }, true);
+
+  // Any other link to an X post (inside a post's text, a reply, a thread) also opens on Nitter
+  const toNitter = (e) => {
+    const a = e.target.closest && e.target.closest("a[href]");
+    if (!a || !X_POST.test(a.href)) return;
+    const cur = S.current && S.items.get(S.current);
+    a.href = viewLink(a.href, cur && feedById(cur.feedId));
+  };
+  document.addEventListener("click", toNitter, true);
+  document.addEventListener("auxclick", toNitter, true);
 
   // Muted words, from the menu: posts containing any of them are hidden everywhere
   function applyMuted() { const n = words(S.settings.mutedWords).length; $("muted-btn").textContent = "Muted words: " + (n || "None"); }
@@ -4129,7 +4149,7 @@
       case "l": if (document.body.classList.contains("reading")) listen(); break;
       case "f": if (it && document.body.classList.contains("reading")) { const f = feedById(it.feedId) || {}; if (RM.full) { RM.full = false; openArticle(it.key); } else if (canFull(it, f)) loadFull(it, f); } break;
       case "t": if (document.body.classList.contains("reading")) { if (RM.tr) { RM.tr = null; openArticle(S.current); } else translateOpen(); } break;
-      case "o": case "v": if (it && it.link) window.open(it.link, "_blank", "noopener"); break;
+      case "o": case "v": if (it && it.link) window.open(viewLink(it.link, feedById(it.feedId)), "_blank", "noopener"); break;
       case "r": refreshView(); break;
       case "a": openAddDialog(); e.preventDefault(); break;
       case "/": showSearch(true); e.preventDefault(); break;

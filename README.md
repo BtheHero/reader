@@ -250,6 +250,9 @@ The **Music** tab plays songs from a folder on your device.
   automated use are used (`NITTER_ALLOWED` in `js/app.js`, also the fallback when d420.net is unreachable).
 - If an account's server stops working, the next refresh moves it to another one. Posts are stored by their X post id
   and link to x.com, so switching servers never duplicates them.
+- **Opening a post** (the open button, its title, "Read on", `o`, a quoted post, or a post link inside another post)
+  takes you to it on a Nitter server rather than x.com: the account's own server, or else the best working one.
+  Sharing still uses the x.com link, so it works for anyone.
 - **Videos and GIFs:** Nitter's feed has no video file, only a thumbnail labelled "Video". When you press play,
   BT Feeder loads the post's Nitter page (one Function request, three servers tried) and plays the `.mp4` it links on
   X's video server in BT Feeder's own player: just the video, resumable, GIFs looping silently. The address is saved,
