@@ -292,7 +292,14 @@
   // quietly when they arrive (with the "N new posts" pill if you've scrolled down)
   const REFRESH_WAIT = 4000;
 
-  async function refresh(feeds, { quiet } = {}) {
+  // Minutes until these feeds can be refreshed by hand again (all of them refreshed fine within REFRESH_EVERY), or 0
+  function refreshWait(feeds) {
+    const now = Date.now(), wait = REFRESH_EVERY * 60000;
+    if (!feeds.length || feeds.some(f => f.error || !f.lastOk || now - f.lastOk >= wait)) return 0;
+    return Math.max(1, Math.ceil(Math.min(...feeds.map(f => f.lastOk + wait - now)) / 60000));
+  }
+
+  async function refresh(feeds, { quiet, view } = {}) {
     if (S.refreshing || !feeds.length) return;
     S.refreshing = true;
     // X accounts: on a main server while one is working (back from the backup as soon as one is), and straight
@@ -372,13 +379,16 @@
       const added = visibleNew(counted);
       const failNote = failed ? " · " + failed + " feed" + (failed === 1 ? "" : "s") + " failed" : "";
       const lateNote = late ? " · " + Math.max(1, waiting) + " still loading" : "";
+      // Every feed in view is now refreshed: say when the next refresh is possible
+      const nextIn = !quiet && !late && view ? refreshWait(view) : 0;
+      const waitNote = nextIn ? " · Refresh again in " + nextIn + " min" : "";
       if (S.view === "podcasts" && !quiet) {
         // Count new episodes only (videos over the channel's minimum length), once their lengths are known
         await podDurations();
         const pods = podFeeds();
         const n = counted.map(k => S.items.get(k)).filter(i => i && pods.has(i.feedId) && isPodItem(i, pods.get(i.feedId))).length;
-        toast((n ? n + " new podcast" + (n === 1 ? "" : "s") : "No new podcasts") + failNote + lateNote);
-      } else if (!quiet || added) toast((added ? added + " new post" + (added === 1 ? "" : "s") : "No new posts") + failNote + lateNote);
+        toast((n ? n + " new podcast" + (n === 1 ? "" : "s") : "No new podcasts") + failNote + lateNote + waitNote);
+      } else if (!quiet || added) toast((added ? added + " new post" + (added === 1 ? "" : "s") : "No new posts") + failNote + lateNote + waitNote);
       endPull();
       renderFeeds();
       if (!quiet) { S.keep.clear(); hideNewPill(); renderList(); }
@@ -4034,14 +4044,10 @@
     const feeds = S.view.startsWith("feed:") ? [feedById(S.view.slice(5))].filter(Boolean) : S.view === "groups" ? groupFeeds(currentGroup()) : S.view.startsWith("group:") ? groupFeeds(S.view.slice(6)) : S.view === "podcasts" ? S.feeds.filter(f => f.podcast) : S.feeds;
     if (!feeds.length) { endPull(); return openAddDialog(); }
     // Each feed / account once every REFRESH_EVERY minutes; one whose last refresh failed can be tried again now
+    const mins = refreshWait(feeds);
+    if (mins) { endPull(); return toast("You can refresh again in " + mins + " min"); }
     const wait = REFRESH_EVERY * 60000, now = Date.now();
-    const due = feeds.filter(f => f.error || !f.lastOk || now - f.lastOk >= wait);
-    if (!due.length) {
-      endPull();
-      const mins = Math.max(1, Math.ceil(Math.min(...feeds.map(f => f.lastOk + wait - now)) / 60000));
-      return toast((feeds.length === 1 ? "Already up to date" : "All up to date") + ". You can refresh again in " + mins + " min");
-    }
-    refresh(due);
+    refresh(feeds.filter(f => f.error || !f.lastOk || now - f.lastOk >= wait), { view: feeds });
   }
 
   // ---------- Pull to refresh (touch: pull down at the top; mouse / trackpad: keep scrolling up at the top) ----------
