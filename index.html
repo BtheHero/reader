@@ -146,12 +146,13 @@
     <div class="searching" id="add-searching" hidden><span class="spinner"></span><span>Looking for feeds…</span></div>
     <p class="error" id="add-error" role="status" hidden></p>
     <ul class="results" id="add-results" hidden></ul>
+    <div class="addpreview" id="add-preview" hidden></div>
     <div class="suggest" id="add-suggest"></div>
     <label>Group <span class="opt">(optional)</span> <input type="text" id="add-group" list="group-names" autocomplete="off" placeholder="No group"></label>
     <label class="check" id="add-pod-row" hidden><input type="checkbox" id="add-podcast"> Podcast: its videos over an hour go to Podcasts, played as audio</label>
     <div class="actions">
       <button type="button" class="btn" value="cancel" id="add-cancel">Cancel</button>
-      <button type="submit" class="btn primary" id="add-submit">Follow</button>
+      <button type="submit" class="btn primary" id="add-submit">Find feed</button>
     </div>
   </form>
 </dialog>
@@ -166,6 +167,7 @@
     <label class="check"><input type="checkbox" id="feed-priority"> Priority: its new posts come first in the timeline</label>
     <label class="check"><input type="checkbox" id="feed-notify"> Alerts: notify me about its new posts</label>
     <label class="check"><input type="checkbox" id="feed-full"> Always load the full article</label>
+    <label class="check" id="feed-og-row"><input type="checkbox" id="feed-og"> Pictures from articles: when a post has no picture, use its article's preview picture</label>
     <label>Snooze <select id="feed-snooze"><option value="">Not snoozed</option><option value="1">For a day</option><option value="3">For 3 days</option><option value="7">For a week</option><option value="30">For a month</option></select></label>
     <p class="hint" id="feed-snoozed" hidden></p>
     <fieldset class="filters">
