@@ -526,6 +526,8 @@ a.pname:hover { text-decoration: underline; }
 .replyto a { color: var(--accent); font-weight: 600; text-decoration: none; }
 .replyto a:hover { text-decoration: underline; }
 .article header .replyto { margin: 10px 0 0; }
+.quote .replyto { margin: 4px 0 0; font-size: 13px; }
+.quote .replyto b { color: var(--accent); font-weight: 600; }
 
 /* X polls */
 .poll { display: grid; gap: 6px; margin-top: 10px; font-family: var(--sans); }

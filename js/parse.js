@@ -544,5 +544,17 @@ const Parse = (() => {
     return { src, gif: video.classList.contains("gif") };
   }
 
-  return { xName, parseFeed, images, nitterVideo, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
+  // Whom an X post replies to, from its Nitter page: the handles after "Replying to" ([] when it's not a reply),
+  // or null when the page isn't a post (an error page, a server's bot check…)
+  function nitterReplyTo(html) {
+    const bare = String(html || "").replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, "").replace(/\sstyle\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    const doc = new DOMParser().parseFromString(bare, "text/html");
+    const main = doc.querySelector(".main-tweet");
+    if (!main) return null;
+    const to = main.querySelector(".replying-to");
+    if (!to) return [];
+    return [...to.querySelectorAll("a")].map(a => (/^@?([A-Za-z0-9_]{1,15})$/.exec(a.textContent.trim()) || [])[1]).filter(Boolean);
+  }
+
+  return { xName, parseFeed, images, nitterVideo, nitterReplyTo, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
 })();

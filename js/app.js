@@ -1655,7 +1655,8 @@
     const by = el("p", "byline", [it.author, it.date ? new Date(it.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ""].filter(Boolean).join(" · "));
     // A social post's title only repeats its text: show the text once
     if (isMicro(it, f)) { head.append(src, by); head.classList.add("micro"); }
-    if (f.x && !it.virtual && replyTo(it)) head.append(replyEl(replyTo(it)));
+    const rTo = it.virtual ? (it.quoteAuthor.id ? quoteReplyTo(it.quoteAuthor.id, it.quoteAuthor.handle) : "") : f.x ? replyTo(it) : "";
+    if (rTo) head.append(replyEl(rTo));
     else head.append(src, h, by);
     const content = el("div", "content");
     const clean = Parse.sanitize(it.html, it.link || f.siteUrl);
@@ -2537,6 +2538,39 @@
   // ---------- Reposted X accounts ----------
   // The feed only names a repost's original account by @handle. Its name and picture come from that account's
   // own Nitter feed: looked up once, all at once, and kept for a week (a failed lookup is retried after a day).
+  // Quoted posts that are comments: post id -> { to: handle | "", at } | { failed, at }. Whether a post is a
+  // reply never changes, so an answer is kept for good (a failed lookup is tried again after a day).
+  const XR = new Map();
+  const xrWanted = new Map();    // post id -> its account
+  let xrBusy = false, xrTimer = 0;
+  function quoteReplyTo(id, handle) {
+    const r = XR.get(id);
+    if (handle && (!r || (r.failed && Date.now() - r.at > 86400000))) { xrWanted.set(id, handle); clearTimeout(xrTimer); xrTimer = setTimeout(lookupQuoteReplies, 400); }
+    return r && !r.failed ? r.to : "";
+  }
+  async function lookupQuoteReplies() {
+    if (xrBusy || !xrWanted.size) return;
+    xrBusy = true;
+    const ids = [...xrWanted.keys()].slice(0, 40);
+    const who = ids.map(id => xrWanted.get(id));
+    ids.forEach(id => xrWanted.delete(id));
+    try {
+      const hosts = await nitterHosts();
+      const urls = ids.map((id, i) => "https://" + hosts[i % Math.min(3, hosts.length)] + "/" + who[i] + "/status/" + id);
+      const results = await fetchBatch(urls);
+      results.forEach((r, i) => {
+        const to = r && r.ok ? Parse.nitterReplyTo(r.body) : null;
+        XR.set(ids[i], to ? { to: to[0] || "", at: Date.now() } : { failed: true, at: Date.now() });
+        // Label the quote cards already on screen
+        if (to && to[0]) for (const card of document.querySelectorAll('.quote[data-qid="' + ids[i] + '"]')) {
+          if (!card.querySelector(".replyto")) card.querySelector(".qhead").after(replyEl(to[0], true));
+        }
+      });
+      Store.set("xreplies", Object.fromEntries(XR));
+    } catch (e) { /* offline: try again next time */ }
+    finally { xrBusy = false; if (xrWanted.size) xrTimer = setTimeout(lookupQuoteReplies, 400); }
+  }
+
   const XP = new Map();          // handle (lower case) -> { name, icon, at, failed }
   const xpWanted = new Set();
   let xpTimer = 0, xpBusy = false;
@@ -2552,10 +2586,10 @@
 
   // "Replying to @handle" on a reply, so it reads as a comment on someone's post rather than a post of its own.
   // Tapping the handle (or holding it) shows that account.
-  function replyEl(h) {
+  function replyEl(h, plain) {
     const row = el("div", "replyto");
-    const a = el("a", null, "@" + h);
-    a.href = "https://x.com/" + h; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = h;
+    const a = el(plain ? "b" : "a", null, "@" + h);
+    if (!plain) { a.href = "https://x.com/" + h; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = h; }
     row.append(el("span", "ricon", "💬"), document.createTextNode(" Comment on "), a, document.createTextNode("’s post"));
     return row;
   }
@@ -2594,6 +2628,12 @@
     head.append(avatar(repostFeed(q.handle, prof && prof.icon ? { ...prof, name: q.name || prof.name } : { name: q.name || q.handle }), "qav"),
       el("b", null, q.name || (prof && prof.name) || "@" + q.handle), el("span", null, "@" + q.handle));
     card.append(head);
+    // A quoted comment (a reply to someone's post) says so; the feed doesn't tell, so it's looked up once
+    if (q.id) {
+      card.dataset.qid = q.id;
+      const to = quoteReplyTo(q.id, q.handle);
+      if (to) card.append(replyEl(to, true));
+    }
     const text = Parse.plain(q.html, full ? 2000 : 400);
     if (text) card.append(el("p", "qtext", text));
     if (q.poll) card.append(pollEl(q.poll));
@@ -2812,7 +2852,8 @@
       image: q.image,
       video: q.video && q.id ? { kind: "x", id: q.id } : null,
       read: true,
-      quoteAuthor: { handle: q.handle, name: q.name }
+      poll: q.poll || null,
+      quoteAuthor: { handle: q.handle, name: q.name, id: q.id }
     });
   }
 
@@ -4577,6 +4618,7 @@
       if ((S.settings.v || 0) < 3) { S.settings.v = 3; saveSettings(); for (const f of feeds || []) if (f.x) f.lastFetch = 0; }
       for (const it of items) S.items.set(it.key, it);
       for (const [k, v] of Object.entries((await Store.get("xprofiles")) || {})) XP.set(k, v);
+      for (const [k, v] of Object.entries((await Store.get("xreplies")) || {})) XR.set(k, v);
       upgradeSaved();
     } catch (e) {
       status("This browser won't let BT Feeder save anything (private mode?). Feeds will be forgotten when you close it.", true);
