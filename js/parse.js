@@ -545,7 +545,7 @@ const Parse = (() => {
   }
 
   // An X post's place in its conversation, from its Nitter page (base: that page's address):
-  // { to: [handles it replies to] ([] when it isn't a reply), parent: the post it answers | null },
+  // { to: [handles it replies to] ([] when it isn't a reply), parent: the post it answers | null, poll: its poll | null },
   // or null when the page isn't a post (an error page, a server's bot check…).
   // parent: { handle, name, id, date, html, image, video } or { unavailable: "why" }.
   function nitterThread(html, base) {
@@ -583,7 +583,19 @@ const Parse = (() => {
       if (handle && !to.length) to.push(handle);
     }
     if (parent && parent.handle) to.splice(0, to.length, parent.handle, ...to.filter(h => h.toLowerCase() !== parent.handle.toLowerCase()));
-    return { to, parent };
+    // Its poll (Nitter servers older than mid-2026 leave polls out of their feeds): same shape as takePoll's
+    let poll = null;
+    const pb = main.querySelector(".poll");
+    if (pb) {
+      const options = [...pb.querySelectorAll(".poll-meter")].map(m => ({
+        label: ((m.querySelector(".poll-choice-option") || {}).textContent || "").trim(),
+        pct: Math.max(0, Math.min(100, parseFloat((m.querySelector(".poll-choice-value") || {}).textContent) || 0))
+      })).filter(o => o.label);
+      const info = ((pb.querySelector(".poll-info") || {}).textContent || "").replace(/\s+/g, " ").trim();
+      const v = /^([\d,. ]+)\s*votes?\s*(?:•|·)?\s*(.*)$/i.exec(info);
+      if (options.length) poll = { options, votes: v ? parseInt(v[1].replace(/\D/g, ""), 10) || 0 : 0, status: v ? v[2].trim() : "" };
+    }
+    return { to, parent, poll };
   }
 
   return { xName, parseFeed, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };

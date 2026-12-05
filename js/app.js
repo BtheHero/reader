@@ -1308,7 +1308,8 @@
       if (S.settings.previews && snip && snip !== it.title && !isVideo(it)) { const p = el("p", "ptext"); p.append(richText(it, f, 280, false)); li.append(p); }
     }
 
-    if (it.poll) li.append(pollEl(it.poll));
+    const xr = !it.poll && f.x ? XR.get(xPostId(it)) : null;
+    if (it.poll || (xr && xr.poll)) li.append(pollEl(it.poll || xr.poll));
 
     // "Text only" feeds: no pictures or videos in the timeline
     const textOnly = !!(f.filters && f.filters.textOnly);
@@ -1688,6 +1689,8 @@
     if ((RM.full && it.full) || RM.tr) drawContent(it, f); else fullBar(it, f);
     if (f.fullText && !it.full && canFull(it, f) && !feedHasAll(it)) loadFull(it, f, true);
     if (it.poll) art.append(pollEl(it.poll, true));
+    // No poll in the feed: the post's page may have one
+    else if (xh && xid) art.append(replySlot("poll", xid, xh, false, f));
     if (it.quote) art.append(quoteEl(it, true, textOnly));
     if (it.link) {
       const more = el("a", "btn readmore", (it.video && it.video.kind === "youtube" ? "Watch on " : "Read on ") + (host(viewLink(it.link, f)) || "the site"));
@@ -2551,16 +2554,19 @@
   // ---------- X replies: whom a post answers, and that post ----------
   // The feed marks an account's own replies ("R to @…"), but not a reposted or quoted reply, and never includes
   // the post a reply answers. Those come from the post's Nitter page, looked up once (in batches) and kept:
-  // post id -> { to: handle | "", parent: { handle, name, id, date, html, image, video } | { unavailable } | null, at }
+  // post id -> { to: handle | "", parent: { handle, name, id, date, html, image, video } | { unavailable } | null,
+  // poll: { options, votes, status } | null (older Nitter servers leave polls out of their feeds), at }
   // | { failed, at } (tried again after a day).
   const XR = new Map();
   const xrWanted = new Map();    // post id -> its account
   let xrBusy = false, xrTimer = 0;
   const xPostId = (it) => (/\/status\/(\d+)/.exec(it.link || "") || [])[1] || "";
-  function xReply(id, handle, needParent) {
+  // need: "parent" or "poll" when that's wanted (answers saved before they were looked up don't have it)
+  function xReply(id, handle, need) {
     if (!id) return null;
     const r = XR.get(id);
-    const stale = !r || (r.failed && Date.now() - r.at > 86400000) || (needParent && !r.failed && r.to && r.parent === undefined);
+    const stale = !r || (r.failed && Date.now() - r.at > 86400000) ||
+      (!r.failed && ((need === "parent" && r.to && r.parent === undefined) || (need === "poll" && r.poll === undefined)));
     if (stale && handle) { xrWanted.set(id, handle); clearTimeout(xrTimer); xrTimer = setTimeout(lookupReplies, 400); }
     return r && !r.failed ? r : null;
   }
@@ -2576,7 +2582,7 @@
       const results = await fetchBatch(urls);
       results.forEach((r, i) => {
         const t = r && r.ok ? Parse.nitterThread(r.body, r.finalUrl || urls[i]) : null;
-        const entry = t ? { to: t.to[0] || "", parent: t.parent, at: Date.now() } : { failed: true, at: Date.now() };
+        const entry = t ? { to: t.to[0] || "", parent: t.parent, poll: t.poll, at: Date.now() } : { failed: true, at: Date.now() };
         XR.set(ids[i], entry);
         if (!entry.failed) fillReplySlots(ids[i], entry);
       });
@@ -2593,17 +2599,18 @@
     slot.dataset.rslot = id; slot.dataset.kind = kind; slot.dataset.own = handle;
     if (plain) slot.dataset.plain = "1";
     if (f) slot.dataset.feed = f.id;
-    const r = xReply(id, handle, kind === "parent");
+    const r = xReply(id, handle, kind === "label" ? "" : kind);
     if (r) fillSlot(slot, r);
     return slot;
   }
-  function fillSlot(slot, r) {
+  function fillSlot(slot, r, later) {
     if (slot.firstChild) return;
     if (slot.dataset.kind === "parent") { if (r.parent) slot.append(parentEl(r.parent, feedById(slot.dataset.feed))); }
+    else if (slot.dataset.kind === "poll") { if (r.poll) { slot.append(pollEl(r.poll, true)); if (later) renderList(true); } }
     else if (r.to) slot.append(replyEl(r.to, !!slot.dataset.plain, slot.dataset.own));
   }
   function fillReplySlots(id, r) {
-    for (const slot of document.querySelectorAll('.rslot[data-rslot="' + id + '"]')) fillSlot(slot, r);
+    for (const slot of document.querySelectorAll('.rslot[data-rslot="' + id + '"]')) fillSlot(slot, r, true);
   }
 
   // The post a reply answers, above the reply in the reading view: its account, time, text and picture.
