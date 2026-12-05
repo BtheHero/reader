@@ -6,6 +6,7 @@
   // another origin would set the full https:// address here.
   const API_URL = new URL("fetch", document.baseURI).href;
   const REDDIT_API = new URL("reddit", document.baseURI).href;
+  const OG_API = new URL("og", document.baseURI).href;
   const BATCH = 45;                 // feeds per call; matches MAX_URLS in the function
   const REFRESH_EVERY = 30;         // a feed / account can be refreshed by hand once this many minutes (failures don't count)
   const STALE_MIN = 30;             // opening the reader refreshes feeds older than this
@@ -247,7 +248,7 @@
   };
 
   // What a post keeps when its feed sends it again: read later, notes and tags, the full article fetched for it
-  const ITEM_KEEP = ["later", "laterAt", "note", "tags", "full", "fullFrom"];
+  const ITEM_KEEP = ["later", "laterAt", "note", "tags", "full", "fullFrom", "og"];
 
   // Merge freshly parsed articles into a feed. Returns how many are new.
   function merge(feed, parsed) {
@@ -268,6 +269,8 @@
         read: old ? old.read : false, readAt: old ? old.readAt || 0 : 0, star: old ? old.star : false, seen: old ? old.seen : now,
         pos: old ? old.pos || 0 : 0, dur: old ? old.dur || 0 : 0, watched: old ? !!old.watched : false, quote: p.quote || null };
       if (old) for (const k of ITEM_KEEP) if (old[k] != null) it[k] = old[k];
+      // The article's own picture, found earlier for a post its feed sends without one
+      if (!it.image && it.og && !it.video && !feed.noOg) it.image = it.og;
       if (old && old.ytDur != null) { it.ytDur = old.ytDur; it.ytLive = old.ytLive; it.ytState = old.ytState; it.ytChecked = old.ytChecked; }
       if (!old) { added++; if (S.newKeys) S.newKeys.add(key); if (alerting) Alerts.queue.push(key); }
       if (!old || old.title !== it.title || old.html !== it.html || old.date !== it.date || old.image !== it.image || JSON.stringify(old.video || null) !== JSON.stringify(it.video) || JSON.stringify(old.quote || null) !== JSON.stringify(it.quote)) {
@@ -286,6 +289,100 @@
     const drop = list.slice(KEEP_PER_FEED).filter(i => !i.star && !i.later).map(i => i.key);
     drop.forEach(k => S.items.delete(k));
     Store.deleteItems(drop);
+  }
+
+  // ---------- Pictures from the article (Open Graph) ----------
+  // A post whose feed has no picture gets the article page's preview picture (og:image / twitter:image), found by
+  // the site's "og" function, which reads only the page's <head>. Each post is looked up once: `og` keeps the
+  // answer ("" = the page has none). Asked for new posts after a refresh, and for older ones as they're drawn.
+  // Off per feed with "Pictures from articles" in its Edit dialog.
+  const OG_SKIP = /(^|\.)(youtube\.com|youtu\.be|reddit\.com|redd\.it|x\.com|twitter\.com|t\.me|telegram\.me)$/;
+  const OG_LOGO = /logo|favicon|placeholder|default[-_]?(image|share|og)|apple-touch-icon/i;
+  const og = { want: new Set(), busy: new Set(), timer: 0, off: false };
+
+  function wantsOg(it, f) {
+    if (!it || it.og != null || it.image || it.video || it.virtual || !it.link || !/^https?:/.test(it.link)) return false;
+    f = f || feedById(it.feedId);
+    if (!f || f.x || f.noOg || (f.filters && f.filters.textOnly) || YT_FEED.test(f.url) || Parse.isReddit(f.url)) return false;
+    if (OG_SKIP.test(host(it.link)) || /<img\b/i.test(it.html || "")) return false;
+    return true;
+  }
+
+  function queueOg(items) {
+    if (og.off) return;
+    let n = 0;
+    for (const it of items) if (wantsOg(it) && !og.busy.has(it.key)) { og.want.add(it.key); n++; }
+    if (n && !og.timer) og.timer = setTimeout(flushOg, 250);
+  }
+
+  async function flushOg() {
+    og.timer = 0;
+    const keys = [...og.want].filter(k => !og.busy.has(k));
+    og.want.clear();
+    if (!keys.length) return;
+    keys.forEach(k => og.busy.add(k));
+    const batches = [];
+    for (let s = 0; s < keys.length; s += BATCH) batches.push(keys.slice(s, s + BATCH));
+    await Promise.all(batches.map(async (batch) => {
+      const items = batch.map(k => S.items.get(k)).filter(Boolean);
+      let results;
+      try {
+        const res = await fetch(OG_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ urls: items.map(i => i.link) }) });
+        // Not on Cloudflare Pages (no function here): stop asking for this session
+        if (res.status === 404 || res.status === 405) { og.off = true; return; }
+        if (!res.ok) return;
+        results = (await res.json()).results || [];
+      } catch (e) { return; }
+      finally { batch.forEach(k => og.busy.delete(k)); }
+      applyOg(items, results);
+    }));
+  }
+
+  function applyOg(items, results) {
+    const changed = [], feeds = new Set();
+    items.forEach((it, n) => {
+      const r = results[n];
+      if (!r || !S.items.has(it.key) || it.og != null) return;
+      let img = r.image || "";
+      const f = feedById(it.feedId);
+      if (img && (OG_LOGO.test(img) || (f && f.ogLogo && f.ogLogo.includes(img)))) img = "";
+      it.og = img;
+      if (img && !it.image && !it.video) it.image = img;
+      changed.push(it);
+      if (f) feeds.add(f);
+    });
+    // A picture most of a feed's posts share is the site's logo, not the article's: drop it, and remember it for the feed
+    let feedsChanged = false;
+    for (const f of feeds) {
+      const all = [...S.items.values()].filter(i => i.feedId === f.id && i.og);
+      const count = new Map();
+      all.forEach(i => count.set(i.og, (count.get(i.og) || 0) + 1));
+      for (const [src, c] of count) {
+        if (c < 3 || c < all.length / 2) continue;
+        f.ogLogo = [...(f.ogLogo || []), src].slice(-5);
+        feedsChanged = true;
+        all.filter(i => i.og === src).forEach(i => { i.og = ""; if (i.image === src) i.image = ""; if (!changed.includes(i)) changed.push(i); });
+      }
+    }
+    if (feedsChanged) saveFeeds();
+    if (!changed.length) return;
+    saveItems(changed);
+    changed.forEach(redrawRow);
+  }
+
+  // Put a post's card back together where it is (a picture arrived), keeping what's on screen in place
+  function redrawRow(it) {
+    if (S.view === "podcasts") return;
+    const row = document.querySelector('#items .post[data-key="' + CSS.escape(it.key) + '"]');
+    if (!row) return;
+    const tl = $("timeline");
+    const above = row.getBoundingClientRect().bottom <= tl.getBoundingClientRect().top + 1;
+    const h = row.offsetHeight;
+    const fresh = itemRow(it);
+    row.replaceWith(fresh);
+    readObserver.unobserve(row);
+    readObserver.observe(fresh);
+    if (above) tl.scrollTop += fresh.offsetHeight - h;
   }
 
   // A manual refresh shows feeds as they come in and stops waiting after this long: feeds still loading land
@@ -413,6 +510,8 @@
       status(navigator.onLine === false ? "You're offline. Showing saved articles." : e.message, true);
     } finally {
       S.refreshing = false;
+      // Pictures for the newest posts that came without one
+      queueOg([...S.newKeys].map(k => S.items.get(k)).filter(Boolean).sort((a, b) => b.date - a.date).slice(0, 2 * BATCH));
       podDurations();
       Alerts.flush();
     }
@@ -1125,6 +1224,7 @@
       if (S.view !== "podcasts") readObserver.observe(li);
       frag.append(li);
     }
+    if (S.view !== "podcasts") queueOg(S.shown.slice(S.rendered, end).map(k => S.items.get(k)));
     S.rendered = end;
     if (end < S.shown.length) {
       const s = el("li", "sentinel");
@@ -3682,17 +3782,17 @@
     $("add-pod-row").hidden = S.view !== "podcasts";
     addState.input = "";
     addState.found = null;
+    addState.picked = null;
     showAddResults();
     addMessage("");
-    $("add-submit").disabled = false;
-    $("add-submit").textContent = "Follow";
     renderSuggest();
     $("add-dialog").showModal();
     $("add-url").focus();
   }
 
   // Look for feeds while the person types, and list the ones that really exist
-  const addState = { input: "", found: null, seq: 0, timer: 0 };
+  // Finding a feed shows what it posts; following it is a separate step (the Follow button)
+  const addState = { input: "", found: null, picked: null, seq: 0, timer: 0, busy: false };
 
   function addMessage(msg, isError) {
     const m = $("add-error");
@@ -3706,6 +3806,7 @@
     const seq = ++addState.seq;
     addState.input = input;
     addState.found = null;
+    addState.picked = null;
     addMessage("");
     showAddResults();
     searching(true);
@@ -3714,7 +3815,10 @@
       if (seq !== addState.seq) return null;
       searching(false);
       addState.found = found;
-      addMessage(found.length > 1 ? "Found " + found.length + " feeds. Pick one:" : "");
+      // One feed (or one not followed yet): show it straight away; several: let them choose
+      const open = found.filter(r => !subscribedTo(r.url, r.parsed));
+      addState.picked = found.length === 1 ? found[0] : open.length === 1 ? open[0] : null;
+      addMessage(found.length > 1 && !addState.picked ? "Found " + found.length + " feeds. Pick one to see it:" : "");
       showAddResults();
       return found;
     } catch (err) {
@@ -3734,22 +3838,94 @@
   function showAddResults() {
     const ul = $("add-results");
     ul.textContent = "";
-    for (const r of addState.found || []) {
+    const list = addState.found || [];
+    for (const r of list.length > 1 ? list : []) {
       const p = r.parsed;
       const li = el("li");
-      const b = el("button", "result");
+      const b = el("button", "result" + (r === addState.picked ? " picked" : ""));
       b.type = "button";
+      b.setAttribute("aria-pressed", r === addState.picked);
       const subscribed = !!subscribedTo(r.url, p);
-      const latest = p.items.reduce((m, i) => Math.max(m, i.date || 0), 0);
-      const info = [p.items.length + (p.items.length === 1 ? " item" : " items"), latest ? "latest " + ago(latest) + (ago(latest) === "now" ? "" : " ago") : ""].filter(Boolean).join(" · ");
-      b.append(el("b", null, p.title || host(r.url)), el("span", "url", r.x ? "x.com/" + r.x + " · via " + host(r.url) : r.url.replace(/^https?:\/\//, "")), el("span", "info", subscribed ? "Already subscribed" : info));
-      b.disabled = subscribed;
-      b.onclick = () => subscribe(r);
+      b.append(el("b", null, p.title || host(r.url)), el("span", "url", r.x ? "x.com/" + r.x + " · via " + host(r.url) : r.url.replace(/^https?:\/\//, "")), el("span", "info", subscribed ? "Already following" : feedInfo(p)));
+      b.onclick = () => { addState.picked = r; addMessage(""); showAddResults(); };
       li.append(b);
       ul.append(li);
     }
     ul.hidden = !ul.children.length;
+    showAddPreview();
+    syncAddButton();
   }
+
+  const feedInfo = (p) => {
+    const latest = p.items.reduce((m, i) => Math.max(m, i.date || 0), 0);
+    return [p.items.length + (p.items.length === 1 ? " post" : " posts"), latest ? "latest " + ago(latest) + (ago(latest) === "now" ? "" : " ago") : ""].filter(Boolean).join(" · ");
+  };
+
+  // The picked feed: its name, address and latest posts, to look at before following it
+  function showAddPreview() {
+    const box = $("add-preview");
+    box.textContent = "";
+    const r = addState.picked;
+    box.hidden = !r;
+    if (!r) return;
+    const p = r.parsed;
+    const head = el("div", "aphead");
+    const icon = el("img", "apicon");
+    icon.alt = ""; icon.referrerPolicy = "no-referrer";
+    icon.src = p.icon || "https://icons.duckduckgo.com/ip3/" + host(p.siteUrl || r.url) + ".ico";
+    icon.onerror = () => icon.remove();
+    const txt = el("div");
+    const already = subscribedTo(r.url, p);
+    txt.append(el("b", null, p.title || host(r.url)), el("span", "url", r.x ? "@" + r.x : host(p.siteUrl || r.url) || r.url), el("span", "info", (already ? "You follow this · " : "") + feedInfo(p)));
+    head.append(icon, txt);
+    box.append(head);
+    const posts = [...p.items].sort((a, b) => (b.date || 0) - (a.date || 0)).slice(0, 4);
+    if (!posts.length) box.append(el("p", "hint", "No posts in this feed yet."));
+    const ul = el("ul", "apposts");
+    const lookups = [];
+    for (const it of posts) {
+      const li = el("li");
+      const a = el("a");
+      if (it.link) { a.href = it.link; a.target = "_blank"; a.rel = "noopener noreferrer"; }
+      const pic = el("span", "apthumb");
+      const src = it.image || (it.video && it.video.poster) || "";
+      const setPic = (u) => {
+        pic.textContent = "";
+        const img = el("img"); img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer"; img.src = u;
+        img.onerror = () => img.remove();
+        pic.append(img);
+      };
+      if (src) setPic(src);
+      else if (!og.off && it.link && !r.x && !YT_FEED.test(r.url) && !Parse.isReddit(r.url) && !OG_SKIP.test(host(it.link)) && !it.video) lookups.push([it.link, setPic]);
+      const words = el("span", "aptext");
+      const t = it.title && it.title !== "(untitled)" ? it.title : Parse.plain(it.html, 140);
+      words.append(el("span", "aptitle", t), el("span", "info", it.date ? ago(it.date) + (ago(it.date) === "now" ? "" : " ago") : ""));
+      a.append(pic, words);
+      li.append(a);
+      ul.append(li);
+    }
+    box.append(ul);
+    // Posts without a picture: show the article's preview picture, as the timeline will
+    if (lookups.length) {
+      fetch(OG_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ urls: lookups.map(l => l[0]) }) })
+        .then(res => res.ok ? res.json() : null)
+        .then(d => { if (d && addState.picked === r) (d.results || []).forEach((x, n) => { if (x && x.image && !OG_LOGO.test(x.image)) lookups[n][1](x.image); }); })
+        .catch(() => {});
+    }
+  }
+
+  // The dialog's main button: "Find feed" until a feed is picked, then "Follow"
+  function syncAddButton() {
+    const btn = $("add-submit");
+    if (addState.busy) return;
+    const r = addState.picked;
+    const v = $("add-url").value.trim();
+    const current = r && strip(v) === strip(addState.input);
+    const already = current && subscribedTo(r.url, r.parsed);
+    btn.textContent = already ? "Already following" : current ? "Follow" : "Find feed";
+    btn.disabled = !!already;
+  }
+  const strip = (x) => x.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 
   async function subscribe(r) {
     try {
@@ -3768,6 +3944,7 @@
     if (v === addState.input) return;
     addState.seq++;
     addState.found = null;
+    addState.picked = null;
     showAddResults();
     addMessage("");
     if (looksLikeAddress(v)) addState.timer = setTimeout(() => search(v), 700);
@@ -3778,27 +3955,33 @@
     if (v && !/^https?:\/\//i.test(v) && looksLikeAddress(v)) $("add-url").value = "https://" + v;
   });
 
+  // Enter / the main button: look for the feed (and show it); once a feed is showing, follow it
   $("add-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     clearTimeout(addState.timer);
     const v = $("add-url").value.trim();
-    if (!v) return;
+    if (!v || addState.busy) return;
     const btn = $("add-submit");
+    const current = strip(v) === strip(addState.input);
+    if (current && addState.picked) {
+      if (subscribedTo(addState.picked.url, addState.picked.parsed)) return;
+      addState.busy = true;
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span>Following…';
+      try { await subscribe(addState.picked); } finally { addState.busy = false; btn.disabled = false; syncAddButton(); }
+      return;
+    }
+    if (current && addState.found && addState.found.length > 1) return addMessage("Pick one of the feeds above to see it.", true);
+    addState.busy = true;
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner"></span>Looking…';
     try {
-      const strip = (x) => x.replace(/^https?:\/\//i, "");
-      const shown = strip(v) === strip(addState.input) && addState.found;
-      const found = shown || await search(v);
-      if (!found) return;
-      const pick = found.find(r => !subscribedTo(r.url, r.parsed));
-      if (!pick) return addMessage("You're already subscribed to " + (found[0].parsed.title || "this feed") + ".", true);
-      // Several feeds the person hasn't seen yet: they're listed now, let them choose
-      if (found.length > 1 && !shown) return;
-      await subscribe(pick);
+      const found = await search(v);
+      if (found && !found.some(r => !subscribedTo(r.url, r.parsed)) && found.length === 1) addMessage("You already follow " + (found[0].parsed.title || "this feed") + ".", true);
     } finally {
+      addState.busy = false;
       btn.disabled = false;
-      btn.textContent = "Follow";
+      syncAddButton();
     }
   });
   $("add-cancel").onclick = () => $("add-dialog").close();
@@ -3825,6 +4008,8 @@
     $("feed-podmin").value = f.podMin || 60;
     $("feed-notify").checked = !!f.notify;
     $("feed-full").checked = !!f.fullText;
+    $("feed-og").checked = !f.noOg;
+    $("feed-og-row").hidden = !!f.x || YT_FEED.test(f.url) || Parse.isReddit(f.url);
     const sn = $("feed-snooze");
     sn.querySelector('option[value="keep"]')?.remove();
     if (f.snoozeUntil > Date.now()) {
@@ -3848,6 +4033,17 @@
     if (editing.group && $("feed-grouponly").checked) editing.groupOnly = true; else delete editing.groupOnly;
     if ($("feed-priority").checked) editing.priority = true; else delete editing.priority;
     if ($("feed-full").checked) editing.fullText = true; else delete editing.fullText;
+    if ($("feed-og").checked === !!editing.noOg) {
+      // Pictures from articles switched: take those pictures off its posts, or put back the ones already found
+      if ($("feed-og").checked) delete editing.noOg; else editing.noOg = true;
+      const ch = [];
+      for (const i of S.items.values()) {
+        if (i.feedId !== editing.id || !i.og || i.video) continue;
+        if (editing.noOg && i.image === i.og) { i.image = ""; ch.push(i); }
+        else if (!editing.noOg && !i.image) { i.image = i.og; ch.push(i); }
+      }
+      saveItems(ch);
+    }
     if ($("feed-snooze").value !== "keep") snoozeFor(editing, +$("feed-snooze").value || 0);
     if ($("feed-notify").checked !== !!editing.notify) setNotify(editing, $("feed-notify").checked);
     const filters = { mute: $("flt-mute").value.trim(), only: $("flt-only").value.trim(), mediaOnly: $("flt-media").checked, textOnly: $("flt-text").checked,

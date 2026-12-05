@@ -1,7 +1,7 @@
 # BT Feeder
 
 A simple, private RSS / Atom / JSON Feed reader with a social-style timeline, hosted on Cloudflare Pages.
-It has no build step: plain HTML, CSS and JavaScript, plus one Pages Function (`functions/fetch.js`).
+It has no build step: plain HTML, CSS and JavaScript, plus a few Pages Functions (`functions/fetch.js` for feeds, `functions/og.js` for article pictures, and others).
 
 ## Deploying
 
@@ -84,6 +84,13 @@ the people button at the left of the top bar.
 
 ### Finding and organising
 
+- **Look before you follow:** the Follow dialog finds the feed and shows it first (its name, address, how many posts
+  and when it last posted, and its latest posts with their pictures). Pressing **Follow** adds it; when an address has
+  several feeds, pick one to see it. Suggested feeds and shared links open the same way.
+- **Pictures from articles:** a post whose feed sends no picture gets its article's preview picture (the page's
+  `og:image` / `twitter:image`), looked up once per post through `functions/og.js`. A picture shared by most of a
+  feed's posts (the site's logo) is skipped. On for every feed; switch it off in a feed's Edit dialog. Not used for
+  X, Reddit and YouTube, which have their own pictures.
 - **Suggested feeds** by topic in the Follow dialog, and "More like this" on a feed's page when it's one of them.
 - **Follow from anywhere:** share a link to BT Feeder (Android's Share menu, or the installed web app's share target),
   or open `?follow=<address>`; the Follow dialog opens with it.
@@ -138,6 +145,8 @@ The Firebase SDK (11.10.0) loads from www.gstatic.com only once someone signs in
   - It uses no KV or other storage on Cloudflare.
   - It only answers the reader's own pages (Origin check), so other sites can't use it as a proxy.
   - Cloudflare keeps each feed for 10 minutes so repeated refreshes don't hammer the feed's site.
+- **Article pictures are found by `functions/og.js`**: it reads only the page's `<head>` (stops at `<body>`), up to
+  45 pages per call, only for posts with no picture, each post once. Answers are cached by Cloudflare for a week.
 - **Article HTML is cleaned** (`js/parse.js` → `sanitize`) before display, and the page's Content-Security-Policy
   blocks any script that isn't the app's own.
 - **Works as an installable app (PWA)**: `manifest.webmanifest` + `sw.js` (keeps the app's files for offline use).
