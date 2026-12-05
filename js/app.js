@@ -1290,7 +1290,9 @@
     else { face.dataset.view = "feed:" + f.id; if (f.x) face.dataset.xh = f.x; }
     head.append(face, who, el("span", "udot"));
     li.append(head);
-    if (f.x && replyTo(it)) li.append(replyEl(replyTo(it)));
+    // A reply says so; a repost might be one too, which the feed doesn't tell (looked up)
+    if (f.x && replyTo(it)) li.append(replyEl(replyTo(it), false, f.x));
+    else if (f.x && rp) li.append(replySlot("label", xPostId(it), rp));
 
     // Short posts (X, Mastodon…) repeat their text as the title: show the text once
     const text = Parse.plain(it.html, 600);
@@ -1655,8 +1657,15 @@
     const by = el("p", "byline", [it.author, it.date ? new Date(it.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ""].filter(Boolean).join(" · "));
     // A social post's title only repeats its text: show the text once
     if (isMicro(it, f)) { head.append(src, by); head.classList.add("micro"); }
-    const rTo = it.virtual ? (it.quoteAuthor.id ? quoteReplyTo(it.quoteAuthor.id, it.quoteAuthor.handle) : "") : f.x ? replyTo(it) : "";
-    if (rTo) head.append(replyEl(rTo));
+    // A reply: whom it answers, and (above it) the post it answers. Reposts and quoted posts are looked up.
+    const xh = it.virtual ? it.quoteAuthor.handle : f.x ? rpOf || f.x : "";
+    const xid = it.virtual ? it.quoteAuthor.id : f.x ? xPostId(it) : "";
+    let parentSlot = null;
+    if (xh && xid) {
+      if (!it.virtual && replyTo(it)) head.append(replyEl(replyTo(it), false, xh));
+      else head.append(replySlot("label", xid, xh, false, f));
+      if (replyTo(it) || rpOf) parentSlot = replySlot("parent", xid, xh, false, f);
+    }
     else head.append(src, h, by);
     const content = el("div", "content");
     const clean = Parse.sanitize(it.html, it.link || f.siteUrl);
@@ -1675,6 +1684,7 @@
     if (it.video) linkTimestamps(content);
     if (!Parse.plain(clean).length && !content.querySelector("img") && !it.video) content.append(el("p", "muted", "This feed only shares a headline."));
     art.append(head, content);
+    if (parentSlot) art.prepend(parentSlot);
     if ((RM.full && it.full) || RM.tr) drawContent(it, f); else fullBar(it, f);
     if (f.fullText && !it.full && canFull(it, f) && !feedHasAll(it)) loadFull(it, f, true);
     if (it.poll) art.append(pollEl(it.poll, true));
@@ -2538,17 +2548,23 @@
   // ---------- Reposted X accounts ----------
   // The feed only names a repost's original account by @handle. Its name and picture come from that account's
   // own Nitter feed: looked up once, all at once, and kept for a week (a failed lookup is retried after a day).
-  // Quoted posts that are comments: post id -> { to: handle | "", at } | { failed, at }. Whether a post is a
-  // reply never changes, so an answer is kept for good (a failed lookup is tried again after a day).
+  // ---------- X replies: whom a post answers, and that post ----------
+  // The feed marks an account's own replies ("R to @…"), but not a reposted or quoted reply, and never includes
+  // the post a reply answers. Those come from the post's Nitter page, looked up once (in batches) and kept:
+  // post id -> { to: handle | "", parent: { handle, name, id, date, html, image, video } | { unavailable } | null, at }
+  // | { failed, at } (tried again after a day).
   const XR = new Map();
   const xrWanted = new Map();    // post id -> its account
   let xrBusy = false, xrTimer = 0;
-  function quoteReplyTo(id, handle) {
+  const xPostId = (it) => (/\/status\/(\d+)/.exec(it.link || "") || [])[1] || "";
+  function xReply(id, handle, needParent) {
+    if (!id) return null;
     const r = XR.get(id);
-    if (handle && (!r || (r.failed && Date.now() - r.at > 86400000))) { xrWanted.set(id, handle); clearTimeout(xrTimer); xrTimer = setTimeout(lookupQuoteReplies, 400); }
-    return r && !r.failed ? r.to : "";
+    const stale = !r || (r.failed && Date.now() - r.at > 86400000) || (needParent && !r.failed && r.to && r.parent === undefined);
+    if (stale && handle) { xrWanted.set(id, handle); clearTimeout(xrTimer); xrTimer = setTimeout(lookupReplies, 400); }
+    return r && !r.failed ? r : null;
   }
-  async function lookupQuoteReplies() {
+  async function lookupReplies() {
     if (xrBusy || !xrWanted.size) return;
     xrBusy = true;
     const ids = [...xrWanted.keys()].slice(0, 40);
@@ -2559,16 +2575,61 @@
       const urls = ids.map((id, i) => "https://" + hosts[i % Math.min(3, hosts.length)] + "/" + who[i] + "/status/" + id);
       const results = await fetchBatch(urls);
       results.forEach((r, i) => {
-        const to = r && r.ok ? Parse.nitterReplyTo(r.body) : null;
-        XR.set(ids[i], to ? { to: to[0] || "", at: Date.now() } : { failed: true, at: Date.now() });
-        // Label the quote cards already on screen
-        if (to && to[0]) for (const card of document.querySelectorAll('.quote[data-qid="' + ids[i] + '"]')) {
-          if (!card.querySelector(".replyto")) card.querySelector(".qhead").after(replyEl(to[0], true));
-        }
+        const t = r && r.ok ? Parse.nitterThread(r.body, r.finalUrl || urls[i]) : null;
+        const entry = t ? { to: t.to[0] || "", parent: t.parent, at: Date.now() } : { failed: true, at: Date.now() };
+        XR.set(ids[i], entry);
+        if (!entry.failed) fillReplySlots(ids[i], entry);
       });
+      // Kept for good, but not without end: the oldest answers go first
+      if (XR.size > 3000) [...XR.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, XR.size - 3000).forEach(([k]) => XR.delete(k));
       Store.set("xreplies", Object.fromEntries(XR));
     } catch (e) { /* offline: try again next time */ }
-    finally { xrBusy = false; if (xrWanted.size) xrTimer = setTimeout(lookupQuoteReplies, 400); }
+    finally { xrBusy = false; if (xrWanted.size) xrTimer = setTimeout(lookupReplies, 400); }
+  }
+
+  // A place for "Comment on @…'s post" (or the post it answers), filled now if it's known or once it's looked up
+  function replySlot(kind, id, handle, plain, f) {
+    const slot = el("div", "rslot");
+    slot.dataset.rslot = id; slot.dataset.kind = kind; slot.dataset.own = handle;
+    if (plain) slot.dataset.plain = "1";
+    if (f) slot.dataset.feed = f.id;
+    const r = xReply(id, handle, kind === "parent");
+    if (r) fillSlot(slot, r);
+    return slot;
+  }
+  function fillSlot(slot, r) {
+    if (slot.firstChild) return;
+    if (slot.dataset.kind === "parent") { if (r.parent) slot.append(parentEl(r.parent, feedById(slot.dataset.feed))); }
+    else if (r.to) slot.append(replyEl(r.to, !!slot.dataset.plain, slot.dataset.own));
+  }
+  function fillReplySlots(id, r) {
+    for (const slot of document.querySelectorAll('.rslot[data-rslot="' + id + '"]')) fillSlot(slot, r);
+  }
+
+  // The post a reply answers, above the reply in the reading view: its account, time, text and picture.
+  // Tapping it opens it on X (or your Nitter server).
+  function parentEl(p, f) {
+    if (p.unavailable) return el("div", "xparent gone", p.unavailable);
+    const card = el("a", "xparent");
+    const link = p.id ? "https://x.com/" + p.handle + "/status/" + p.id : "https://x.com/" + p.handle;
+    card.href = f ? viewLink(link, f) : link; card.target = "_blank"; card.rel = "noopener noreferrer";
+    card.append(el("div", "plabel", "↩ The post it replies to"));
+    const prof = p.handle ? xProfile(p.handle) : null;
+    const head = el("div", "qhead");
+    head.append(avatar(repostFeed(p.handle, prof && prof.icon ? { ...prof, name: p.name || prof.name } : { name: p.name || p.handle }), "qav"),
+      el("b", null, p.name || (prof && prof.name) || "@" + p.handle), el("span", null, "@" + p.handle + (p.date ? " · " + ago(p.date) : "")));
+    card.append(head);
+    const text = Parse.plain(p.html, 2000);
+    if (text) card.append(el("p", "qtext", text));
+    if (p.image) {
+      const box = el("div", "qmedia");
+      const img = el("img"); img.src = p.image; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
+      img.onerror = () => { if (p.video) img.remove(); else box.remove(); };
+      box.append(img);
+      if (p.video) box.append(el("span", "play", "▶"));
+      card.append(box);
+    }
+    return card;
   }
 
   const XP = new Map();          // handle (lower case) -> { name, icon, at, failed }
@@ -2586,11 +2647,13 @@
 
   // "Replying to @handle" on a reply, so it reads as a comment on someone's post rather than a post of its own.
   // Tapping the handle (or holding it) shows that account.
-  function replyEl(h, plain) {
+  // A reply to the author's own post continues their thread instead.
+  function replyEl(h, plain, own) {
     const row = el("div", "replyto");
     const a = el(plain ? "b" : "a", null, "@" + h);
     if (!plain) { a.href = "https://x.com/" + h; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = h; }
-    row.append(el("span", "ricon", "💬"), document.createTextNode(" Comment on "), a, document.createTextNode("’s post"));
+    if (own && own.toLowerCase() === h.toLowerCase()) row.append(el("span", "ricon", "🧵"), document.createTextNode(" Continues "), a, document.createTextNode("’s thread"));
+    else row.append(el("span", "ricon", "💬"), document.createTextNode(" Comment on "), a, document.createTextNode("’s post"));
     return row;
   }
 
@@ -2629,11 +2692,7 @@
       el("b", null, q.name || (prof && prof.name) || "@" + q.handle), el("span", null, "@" + q.handle));
     card.append(head);
     // A quoted comment (a reply to someone's post) says so; the feed doesn't tell, so it's looked up once
-    if (q.id) {
-      card.dataset.qid = q.id;
-      const to = quoteReplyTo(q.id, q.handle);
-      if (to) card.append(replyEl(to, true));
-    }
+    if (q.id) card.append(replySlot("label", q.id, q.handle, true));
     const text = Parse.plain(q.html, full ? 2000 : 400);
     if (text) card.append(el("p", "qtext", text));
     if (q.poll) card.append(pollEl(q.poll));

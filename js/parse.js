@@ -544,17 +544,47 @@ const Parse = (() => {
     return { src, gif: video.classList.contains("gif") };
   }
 
-  // Whom an X post replies to, from its Nitter page: the handles after "Replying to" ([] when it's not a reply),
-  // or null when the page isn't a post (an error page, a server's bot check…)
-  function nitterReplyTo(html) {
+  // An X post's place in its conversation, from its Nitter page (base: that page's address):
+  // { to: [handles it replies to] ([] when it isn't a reply), parent: the post it answers | null },
+  // or null when the page isn't a post (an error page, a server's bot check…).
+  // parent: { handle, name, id, date, html, image, video } or { unavailable: "why" }.
+  function nitterThread(html, base) {
     const bare = String(html || "").replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, "").replace(/\sstyle\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
     const doc = new DOMParser().parseFromString(bare, "text/html");
     const main = doc.querySelector(".main-tweet");
     if (!main) return null;
-    const to = main.querySelector(".replying-to");
-    if (!to) return [];
-    return [...to.querySelectorAll("a")].map(a => (/^@?([A-Za-z0-9_]{1,15})$/.exec(a.textContent.trim()) || [])[1]).filter(Boolean);
+    const handleOf = (s) => (/^@?([A-Za-z0-9_]{1,15})$/.exec(String(s || "").trim()) || [])[1] || "";
+    const abs = (u) => { try { return u ? new URL(u, base).href : ""; } catch (e) { return ""; } };
+    const to = [...main.querySelectorAll(".replying-to a")].map(a => handleOf(a.textContent)).filter(Boolean);
+    // The post just above in the thread is the one it answers (Nitter skips "Replying to" for a reply to oneself)
+    const items = doc.querySelectorAll(".before-tweet > .timeline-item");
+    const p = items[items.length - 1];
+    let parent = null;
+    if (p && p.classList.contains("unavailable")) parent = { unavailable: (p.textContent || "").replace(/\s+/g, " ").trim() || "This post is unavailable" };
+    else if (p) {
+      const a = p.querySelector(".tweet-link") || p.querySelector(".tweet-date a");
+      const link = a ? a.getAttribute("href") || "" : "";
+      const m = /\/([A-Za-z0-9_]{1,15})\/status\/(\d+)/.exec(link);
+      const handle = handleOf(p.dataset.username) || handleOf((p.querySelector(".username") || {}).textContent) || (m ? m[1] : "");
+      const id = m ? m[2] : "";
+      const content = p.querySelector(".tweet-content");
+      const img = p.querySelector(".attachments img, .attachments video[poster]");
+      const pic = img ? (img.getAttribute("src") || img.getAttribute("poster")) : "";
+      parent = {
+        handle,
+        name: ((p.querySelector(".fullname") || {}).textContent || "").trim(),
+        id,
+        // X post ids carry their time: milliseconds since X's epoch, shifted 22 bits
+        date: id ? Number((BigInt(id) >> 22n) + 1288834974657n) : 0,
+        html: content ? content.innerHTML : "",
+        image: abs(pic),
+        video: !!p.querySelector(".gallery-video, .attachments video")
+      };
+      if (handle && !to.length) to.push(handle);
+    }
+    if (parent && parent.handle) to.splice(0, to.length, parent.handle, ...to.filter(h => h.toLowerCase() !== parent.handle.toLowerCase()));
+    return { to, parent };
   }
 
-  return { xName, parseFeed, images, nitterVideo, nitterReplyTo, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
+  return { xName, parseFeed, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
 })();
