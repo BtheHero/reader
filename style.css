@@ -508,10 +508,9 @@ a.pname:hover { text-decoration: underline; }
 
 /* Quoted X posts */
 .quote { display: block; margin-top: 10px; border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; color: var(--text); text-decoration: none; background: var(--bg); }
-.quote:hover { border-color: var(--faint); border-left-color: var(--accent); }
-.qlabel { font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); margin: 0 0 6px; }
-.qhead { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
-.qhead .av.qav { width: 26px; height: 26px; font-size: 12px; }
+.quote:hover { border-color: var(--faint); }
+.qhead { display: flex; align-items: center; gap: 7px; font-size: 14px; min-width: 0; }
+.qhead .av.qav { width: 22px; height: 22px; font-size: 11px; }
 .qhead b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qhead span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qtext { margin: 6px 0 0; font-size: 14.5px; line-height: 1.45; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
@@ -617,7 +616,7 @@ body { background: var(--page); background-attachment: fixed; }
 .pmedia.playable:hover .play { background: var(--accent); }
 .pmedia.audio { background: var(--accent-soft); }
 .pmedia.audio .play, .podplay, .pb-play { background: var(--grad); }
-.quote { background: var(--hover); border-color: var(--line); border-left: 3px solid var(--accent); border-radius: 16px; padding: 10px 14px 12px 13px; }
+.quote { background: var(--hover); border-color: var(--line); border-radius: 16px; }
 
 /* Follows row, chips, search */
 .story .ring { background: var(--line); }
