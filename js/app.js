@@ -2550,7 +2550,9 @@
     const card = el("div", "quote" + (full ? " full" : ""));
     card.tabIndex = 0;
     card.setAttribute("role", "button");
-    card.setAttribute("aria-label", "Open the quoted post");
+    card.setAttribute("aria-label", "Open the post quoted from @" + (q.handle || "unknown"));
+    // A clear label, so the quoted post doesn't read as part of the post quoting it
+    card.append(el("div", "qlabel", "❝ Quoting"));
     const prof = q.handle ? xProfile(q.handle) : null;
     const head = el("div", "qhead");
     if (q.handle) head.dataset.xh = q.handle;
