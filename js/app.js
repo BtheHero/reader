@@ -267,13 +267,13 @@
       if (old && old.video && p.video && old.video.id === p.video.id && old.video.ytOnly) p.video = { ...p.video, ytOnly: true };
       const it = { key, feedId: feed.id, id: p.id, title: p.title, link: p.link, date, author: p.author, html: p.html, image: p.image, video: p.video || null,
         read: old ? old.read : false, readAt: old ? old.readAt || 0 : 0, star: old ? old.star : false, seen: old ? old.seen : now,
-        pos: old ? old.pos || 0 : 0, dur: old ? old.dur || 0 : 0, watched: old ? !!old.watched : false, quote: p.quote || null };
+        pos: old ? old.pos || 0 : 0, dur: old ? old.dur || 0 : 0, watched: old ? !!old.watched : false, quote: p.quote || null, poll: p.poll || null };
       if (old) for (const k of ITEM_KEEP) if (old[k] != null) it[k] = old[k];
       // The article's own picture, found earlier for a post its feed sends without one
       if (!it.image && it.og && !it.video && !feed.noOg) it.image = it.og;
       if (old && old.ytDur != null) { it.ytDur = old.ytDur; it.ytLive = old.ytLive; it.ytState = old.ytState; it.ytChecked = old.ytChecked; }
       if (!old) { added++; if (S.newKeys) S.newKeys.add(key); if (alerting) Alerts.queue.push(key); }
-      if (!old || old.title !== it.title || old.html !== it.html || old.date !== it.date || old.image !== it.image || JSON.stringify(old.video || null) !== JSON.stringify(it.video) || JSON.stringify(old.quote || null) !== JSON.stringify(it.quote)) {
+      if (!old || old.title !== it.title || old.html !== it.html || old.date !== it.date || old.image !== it.image || JSON.stringify(old.video || null) !== JSON.stringify(it.video) || JSON.stringify(old.quote || null) !== JSON.stringify(it.quote) || JSON.stringify(old.poll || null) !== JSON.stringify(it.poll)) {
         S.items.set(key, it); changed.push(it);
       }
     });
@@ -826,6 +826,8 @@
   const words = (s) => (s || "").split(",").map(w => w.trim().toLowerCase()).filter(Boolean);
   const isRepost = (it) => /^RT @\w+/.test(it.title);
   const isReply = (it) => /^R to @\w+/.test(it.title);
+  // The account an X reply answers ("R to @handle: …"), or ""
+  const replyTo = (it) => (/^R to @(\w{1,15})/.exec(it.title || "") || [])[1] || "";
 
   // A function telling whether a post is hidden: Shorts (when hidden) or the post's feed filters
   function hider() {
@@ -1288,6 +1290,7 @@
     else { face.dataset.view = "feed:" + f.id; if (f.x) face.dataset.xh = f.x; }
     head.append(face, who, el("span", "udot"));
     li.append(head);
+    if (f.x && replyTo(it)) li.append(replyEl(replyTo(it)));
 
     // Short posts (X, Mastodon…) repeat their text as the title: show the text once
     const text = Parse.plain(it.html, 600);
@@ -1302,6 +1305,8 @@
       // The text under a post's title only when previews are on (off by default); opening the post shows it all
       if (S.settings.previews && snip && snip !== it.title && !isVideo(it)) { const p = el("p", "ptext"); p.append(richText(it, f, 280, false)); li.append(p); }
     }
+
+    if (it.poll) li.append(pollEl(it.poll));
 
     // "Text only" feeds: no pictures or videos in the timeline
     const textOnly = !!(f.filters && f.filters.textOnly);
@@ -1650,6 +1655,7 @@
     const by = el("p", "byline", [it.author, it.date ? new Date(it.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ""].filter(Boolean).join(" · "));
     // A social post's title only repeats its text: show the text once
     if (isMicro(it, f)) { head.append(src, by); head.classList.add("micro"); }
+    if (f.x && !it.virtual && replyTo(it)) head.append(replyEl(replyTo(it)));
     else head.append(src, h, by);
     const content = el("div", "content");
     const clean = Parse.sanitize(it.html, it.link || f.siteUrl);
@@ -1670,6 +1676,7 @@
     art.append(head, content);
     if ((RM.full && it.full) || RM.tr) drawContent(it, f); else fullBar(it, f);
     if (f.fullText && !it.full && canFull(it, f) && !feedHasAll(it)) loadFull(it, f, true);
+    if (it.poll) art.append(pollEl(it.poll, true));
     if (it.quote) art.append(quoteEl(it, true, textOnly));
     if (it.link) {
       const more = el("a", "btn readmore", (it.video && it.video.kind === "youtube" ? "Watch on " : "Read on ") + (host(viewLink(it.link, f)) || "the site"));
@@ -2543,6 +2550,36 @@
     return p && !p.failed ? p : null;
   }
 
+  // "Replying to @handle" on a reply, so it reads as a comment on someone's post rather than a post of its own.
+  // Tapping the handle (or holding it) shows that account.
+  function replyEl(h) {
+    const row = el("div", "replyto");
+    const a = el("a", null, "@" + h);
+    a.href = "https://x.com/" + h; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = h;
+    row.append(el("span", "ricon", "💬"), document.createTextNode(" Comment on "), a, document.createTextNode("’s post"));
+    return row;
+  }
+
+  // An X poll: each choice with its share of the votes as a bar (the leading one stands out), then the
+  // vote count and whether it's still open. Voting happens on X.
+  function pollEl(poll, full) {
+    const box = el("div", "poll" + (full ? " full" : ""));
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "Poll");
+    const top = Math.max(...poll.options.map(o => o.pct));
+    const voted = poll.votes > 0;
+    for (const o of poll.options) {
+      const row = el("div", "pollopt" + (voted && o.pct === top ? " lead" : ""));
+      const bar = el("span", "pollbar"); bar.style.width = (voted ? o.pct : 0) + "%";
+      row.append(bar, el("span", "polllabel", o.label), el("span", "pollpct", voted ? o.pct + "%" : ""));
+      box.append(row);
+    }
+    const info = [poll.votes.toLocaleString() + (poll.votes === 1 ? " vote" : " votes")];
+    if (poll.status) info.push(poll.status);
+    box.append(el("div", "pollinfo", "📊 Poll · " + info.join(" · ")));
+    return box;
+  }
+
   // A quoted post, framed like on X: its account (picture, name, @handle), text and picture or video.
   // The whole card opens the quoted post on X.
   function quoteEl(it, full, textOnly) {
@@ -2559,6 +2596,7 @@
     card.append(head);
     const text = Parse.plain(q.html, full ? 2000 : 400);
     if (text) card.append(el("p", "qtext", text));
+    if (q.poll) card.append(pollEl(q.poll));
     if (q.image && !textOnly) {
       const box = el("div", "qmedia");
       const img = el("img"); img.src = q.image; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
@@ -4426,7 +4464,8 @@
   function upgradeSaved() {
     for (const f of S.feeds) {
       if (!f.x) continue;
-      const quoted = [...S.items.values()].filter(it => it.feedId === f.id && !it.quote && /<hr\s*\/?>\s*<blockquote>/i.test(it.html || ""));
+      // (and posts saved before polls were understood: their poll is taken out of the text)
+      const quoted = [...S.items.values()].filter(it => it.feedId === f.id && ((!it.quote && /<hr\s*\/?>\s*<blockquote>/i.test(it.html || "")) || /<b>\s*Poll\s*<\/b>/i.test(it.html || "") || (it.quote && /<b>\s*Poll\s*<\/b>/i.test(it.quote.html || ""))));
       if (!quoted.length) continue;
       Parse.xify({ items: quoted }, f.x);
       saveItems(quoted);

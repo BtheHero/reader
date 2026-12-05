@@ -291,6 +291,22 @@ const Parse = (() => {
   // Nitter titles feeds "Name / @handle": keep just the name
   const xName = (title) => String(title || "").replace(/\s*\/\s*@[A-Za-z0-9_]{1,15}\s*$/, "").trim();
 
+  // An X poll: Nitter writes it as <hr/><b>Poll</b><p>40% — Yes<br>60% — No<br><i>1,234 votes • Final results</i></p>.
+  // Returns the html without it, and the poll as { options: [{ label, pct }], votes, status } (or null).
+  function takePoll(html) {
+    const m = /<hr\s*\/?>\s*<b>\s*Poll\s*<\/b>\s*<p>([\s\S]*?)<\/p>/i.exec(html || "");
+    if (!m) return [html, null];
+    const options = [];
+    for (const line of m[1].replace(/<i>[\s\S]*?<\/i>/i, "").split(/<br\s*\/?>/i)) {
+      const o = /^\s*(\d+(?:\.\d+)?)\s*%\s*[—–-]\s*([\s\S]*?)\s*$/.exec(line);
+      if (o) options.push({ label: decodeEntities(o[2].replace(/<[^>]+>/g, "")).trim(), pct: Math.max(0, Math.min(100, parseFloat(o[1]))) });
+    }
+    if (!options.length) return [html, null];
+    const foot = /<i>\s*([\d,. ]+)\s*votes?\s*(?:•|&bull;|·)?\s*([\s\S]*?)\s*<\/i>/i.exec(m[1]);
+    const poll = { options, votes: foot ? parseInt(foot[1].replace(/\D/g, ""), 10) || 0 : 0, status: foot ? decodeEntities(foot[2]).trim() : "" };
+    return [html.slice(0, m.index) + html.slice(m.index + m[0].length), poll];
+  }
+
   function xify(parsed, user) {
     parsed.siteUrl = "https://x.com/" + user;
     if (parsed.title) parsed.title = xName(parsed.title) || parsed.title;
@@ -311,6 +327,8 @@ const Parse = (() => {
         const who = /<b>([\s\S]*?)\s*\(@([A-Za-z0-9_]{1,15})\)\s*<\/b>/.exec(inner);
         const cite = /\/([A-Za-z0-9_]{1,15})\/status\/(\d+)/.exec((/<footer>([\s\S]*?)<\/footer>/i.exec(inner) || [])[1] || "");
         let qhtml = inner.replace(/<b>[\s\S]*?<\/b>/, "").replace(/<footer>[\s\S]*?<\/footer>/i, "").trim();
+        let qpoll;
+        [qhtml, qpoll] = takePoll(qhtml);
         const qvid = /<a[^>]*>\s*(?:<br>\s*)?(Video|Gif)\s*(?:<br>\s*)?(<img[^>]*>)\s*<\/a>/i.exec(qhtml);
         let qthumb = "";
         if (qvid) { qhtml = qhtml.replace(qvid[0], ""); qthumb = (/src="([^"]+)"/.exec(qvid[2]) || [])[1] || ""; }
@@ -323,6 +341,7 @@ const Parse = (() => {
           image: qthumb || qimgs[0] || "",
           video: !!qvid
         };
+        if (qpoll) it.quote.poll = qpoll;
         it.html = it.html.slice(0, q.index);
         // The quote's picture or video belongs to the quote
         const savedImage = it.image;
@@ -334,6 +353,10 @@ const Parse = (() => {
           if (!it.quote.video && !it.quote.image) { it.quote.video = true; it.quote.image = savedImage || ""; }
         }
       }
+      // The post's own poll (a quote's poll was taken with the quote above)
+      const [phtml, poll] = takePoll(it.html);
+      if (poll) { it.html = phtml; it.poll = poll; }
+      if (it.quote && !it.quote.poll) { const [qh, qp] = takePoll(it.quote.html); if (qp) { it.quote.html = qh; it.quote.poll = qp; } }
       it.id = "x:" + m[2];
       it.link = "https://x.com/" + m[1] + "/status/" + m[2];
       // Nitter marks video / GIF posts with a linked thumbnail labelled "Video" or "Gif" (the feed has no video file):
