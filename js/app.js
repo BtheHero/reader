@@ -2058,6 +2058,25 @@
   }, { threshold: 0 });
   function watchPlayer(wrap) { offscreen.disconnect(); offscreen.observe(wrap); }
 
+  // Fullscreen video rotates to landscape by default (a vertical video stays upright). In the Android app the
+  // app turns the screen; in a browser, screen.orientation.lock works where the browser allows it (Android Chrome).
+  function fullscreenTurn() {
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!fs) { try { screen.orientation.unlock(); } catch (e) { /* not supported */ } return; }
+    const v = fs.tagName === "VIDEO" ? fs : fs.querySelector && fs.querySelector("video");
+    const shape = () => (v && v.videoHeight > v.videoWidth ? "portrait" : "landscape");
+    const turn = () => {
+      const app = window.ReaderApp;
+      if (app && app.videoOrientation) { try { app.videoOrientation(shape()); } catch (e) { /* older app */ } return; }
+      if (app) return;
+      try { const p = screen.orientation.lock(shape()); if (p && p.catch) p.catch(() => {}); } catch (e) { /* not supported */ }
+    };
+    if (v && !v.videoWidth) v.addEventListener("loadedmetadata", turn, { once: true });
+    turn();
+  }
+  document.addEventListener("fullscreenchange", fullscreenTurn);
+  document.addEventListener("webkitfullscreenchange", fullscreenTurn);
+
   // The screen stays on only while you watch a video: one playing in a post, or a podcast's video made big in the
   // player bar. Podcasts and music let it turn off. (The Android app does this; Android's WebView would otherwise
   // keep the screen on for any video that plays, even a podcast's hidden one.)

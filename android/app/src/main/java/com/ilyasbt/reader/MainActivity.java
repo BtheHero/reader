@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.content.pm.PackageManager;
@@ -573,6 +574,9 @@ public class MainActivity extends ComponentActivity {
             view.setBackgroundColor(Color.BLACK);
             root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             web.setVisibility(View.GONE);
+            // Fullscreen video turns sideways by default (either landscape, by the sensor); a portrait video asks
+            // for portrait through the bridge (videoOrientation) once the page knows its size
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
             WindowInsetsControllerCompat c = new WindowInsetsControllerCompat(getWindow(), root);
             c.hide(WindowInsetsCompat.Type.systemBars());
             c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -584,6 +588,7 @@ public class MainActivity extends ComponentActivity {
             fullscreenView = null;
             fullscreenCallback = null;
             web.setVisibility(View.VISIBLE);
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
             new WindowInsetsControllerCompat(getWindow(), root).show(WindowInsetsCompat.Type.systemBars());
         }
     }
@@ -650,6 +655,17 @@ public class MainActivity extends ComponentActivity {
         }
 
         /** Music tab: choose the music folder (Android's folder picker); the files come back through ReaderMusic.onScan */
+        /** A fullscreen video's shape: "portrait" for a vertical one, anything else for landscape */
+        @JavascriptInterface
+        public void videoOrientation(String shape) {
+            runOnUiThread(() -> {
+                if (fullscreenView == null) return;
+                setRequestedOrientation("portrait".equals(shape)
+                        ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            });
+        }
+
         @JavascriptInterface
         public void musicPick() {
             runOnUiThread(() -> {
