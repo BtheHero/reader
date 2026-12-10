@@ -256,10 +256,12 @@
     let added = 0;
     // Alerts: new posts of a feed you get alerts for (not on its first fetch, when everything is new)
     const alerting = feed.notify && [...S.items.values()].some(i => i.feedId === feed.id);
+    const lang = feedLanguage(feed, parsed);
     parsed.items.forEach((p, i) => {
       if (!p.id && !p.link) return;
       const key = feed.id + "|" + (p.id || p.link);
       const old = S.items.get(key);
+      if (lang && !old && postLanguage(p) && postLanguage(p) !== lang) return;
       // No date in the feed: keep the first time we saw it, ordered as the feed lists them
       const date = p.date || (old && old.date) || now - i * 1000;
       // Keep an X video's file address found earlier (the feed doesn't carry it)
@@ -282,6 +284,32 @@
     // Posts read on another device show as read here too
     if (added) Account.itemsAdded(feed.id);
     return added;
+  }
+
+  // A feed that also sends some posts in another language (ESPN's soccer feed sends the same stories again
+  // in Spanish): once a feed is clearly written in one language, posts in another are left out.
+  // feed.lang is set once, from at least 8 posts of which 80% agree; a feed that mixes languages never gets one.
+  const postLanguage = (p) => p.lang != null ? p.lang : (p.lang = Parse.language(p.title + ". " + Parse.plain(p.html, 600)));
+  function feedLanguage(feed, parsed) {
+    if (feed.lang) return feed.lang;
+    if (feed.x || Parse.isReddit(feed.url) || YT_FEED.test(feed.url)) return "";
+    const pick = (posts) => {
+      const counts = {};
+      let n = 0;
+      for (const p of posts) { const l = postLanguage({ title: p.title, html: p.html }); if (l) { counts[l] = (counts[l] || 0) + 1; n++; } }
+      const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+      return n >= 8 && top && top[1] >= 0.8 * n ? top[0] : "";
+    };
+    // What it has been in the past, else what this copy of the feed is
+    const known = [...S.items.values()].filter(i => i.feedId === feed.id);
+    const lang = pick(known.length >= 8 ? known : parsed.items);
+    if (!lang) return "";
+    feed.lang = lang;
+    // Posts in the other language that came in before: gone too (unless starred or saved for later)
+    const drop = known.filter(i => !i.star && !i.later && postLanguage({ title: i.title, html: i.html }) && postLanguage({ title: i.title, html: i.html }) !== lang).map(i => i.key);
+    drop.forEach(k => S.items.delete(k));
+    Store.deleteItems(drop);
+    return lang;
   }
 
   function prune(feedId) {

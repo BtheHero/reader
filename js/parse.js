@@ -20,7 +20,50 @@ const Parse = (() => {
   function parseDate(s) {
     if (!s) return 0;
     const t = Date.parse(s.trim());
-    return isNaN(t) ? 0 : t;
+    if (!isNaN(t)) return t;
+    const e = Date.parse(englishDate(s));
+    return isNaN(e) ? 0 : e;
+  }
+
+  // Dates written in another language ("Mié, 10 Dic 2026 14:05:00 GMT", "10 déc. 2026 ..."): drop the
+  // weekday and put the month in English, so feeds in other editions still get their real times
+  const MONTHS = [
+    ["jan", /^(ene|enero|janv?|janvier|januar|j[aä]n|janeiro|genn?|gennaio)\.?$/],
+    ["feb", /^(feb|febrero|f[ée]vr?|f[ée]vrier|februar|fev|fevereiro|febbraio)\.?$/],
+    ["mar", /^(mar|marzo|mars|m[äa]rz|mär|mar[çc]o)\.?$/],
+    ["apr", /^(abr|abril|avr|avril|apr|aprile)\.?$/],
+    ["may", /^(may|mayo|mai|maio|mag|maggio)\.?$/],
+    ["jun", /^(jun|junio|juin|juni|junho|giu|giugno)\.?$/],
+    ["jul", /^(jul|julio|juil|juillet|juli|julho|lug|luglio)\.?$/],
+    ["aug", /^(ago|agosto|ao[uû]t?|aug|august)\.?$/],
+    ["sep", /^(sep|sept?|septiembre|setiembre|septembre|september|set|setembro|settembre)\.?$/],
+    ["oct", /^(oct|octubre|octobre|okt|oktober|out|outubro|ott|ottobre)\.?$/],
+    ["nov", /^(nov|noviembre|novembre|november|novembro)\.?$/],
+    ["dec", /^(dic|diciembre|d[ée]c|d[ée]cembre|dez|dezember|dezembro|dicembre)\.?$/]
+  ];
+  function englishDate(s) {
+    return String(s).trim().replace(/^[^\d,]+,\s*/, "").replace(/\b(de|del)\b\s*/gi, "")
+      .replace(/[\p{L}]+\.?/gu, w => { const m = MONTHS.find(([, re]) => re.test(w.toLowerCase())); return m ? m[0] : w; });
+  }
+
+  // A rough guess at the language of a post's text, from common short words: "en", "es", "pt", "fr", "de",
+  // "it", or "" when it's too short or unclear to tell
+  const STOP = {
+    en: "the and of to in is for on with that was his he at by from has have as are will be after this their it an",
+    es: "el la los las de del y en que por con para una un su se es al lo como más pero sus fue ha tras sobre",
+    pt: "o a os as de do da dos das e em que por com para um uma no na não se é ao mais foi",
+    fr: "le la les des de du et en que pour avec une un est au aux dans sur pas par ne il qui",
+    de: "der die das und ist mit für den dem ein eine nicht von zu im auf des sich auch nach",
+    it: "il lo la gli le di del della e che per con una un non è nel alla al sono dei"
+  };
+  const STOPSETS = Object.fromEntries(Object.entries(STOP).map(([k, v]) => [k, new Set(v.split(" "))]));
+  function language(text) {
+    const words = String(text || "").toLowerCase().match(/[\p{L}]+/gu) || [];
+    if (words.length < 8) return "";
+    const score = Object.fromEntries(Object.keys(STOPSETS).map(k => [k, 0]));
+    for (const w of words) for (const k in STOPSETS) if (STOPSETS[k].has(w)) score[k]++;
+    const [a, b] = Object.entries(score).sort((x, y) => y[1] - x[1]);
+    return a[1] >= 3 && a[1] >= 2 * b[1] ? a[0] : "";
   }
 
   function decodeEntities(s) {
@@ -61,6 +104,7 @@ const Parse = (() => {
     return {
       title: plain(text(kid(channel, "title"))),
       siteUrl,
+      lang: (text(kid(channel, "language")) || root.getAttribute("xml:lang") || "").toLowerCase().split(/[-_]/)[0],
       icon: absolute(text(kid(img, "url")) || (img && img.getAttribute("href")) || "", base),
       items: items.map(it => {
         const link = absolute(linkText(it) || linkFromGuid(it), base);
@@ -598,5 +642,5 @@ const Parse = (() => {
     return { to, parent, poll };
   }
 
-  return { xName, parseFeed, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
+  return { xName, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
 })();

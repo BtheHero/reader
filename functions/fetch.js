@@ -56,6 +56,9 @@ async function fetchOne(url) {
   try {
     const headers = {
       "User-Agent": "Mozilla/5.0 (compatible; RSSReader/1.0)",
+      // Sites that pick an edition by where the request comes from (ESPN sends its Spanish one to some of
+      // Cloudflare's data centres): ask for English
+      "Accept-Language": "en-US,en;q=0.9",
       "Accept": "application/rss+xml, application/atom+xml, application/feed+json, application/xml;q=0.9, text/xml;q=0.9, text/html;q=0.8, */*;q=0.5"
     };
     // From European data centres YouTube answers with a cookie-consent page instead of the channel page;
