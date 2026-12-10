@@ -273,6 +273,27 @@ The **Music** tab plays songs from a folder on your device.
   posts point at t.co / x.com rather than the Nitter server.
 - Nitter servers come and go; if X accounts stop loading, check d420.net and update `NITTER_ALLOWED`.
 
+### X backup through Discord (optional)
+
+When no Nitter server can read an X account, BT Feeder can take that account's posts from a Discord channel that
+[ReadyBot](https://readybot.io) (or any bot that posts X links into Discord) posts them into. It's only a backup: while
+Nitter works, Discord isn't read at all.
+
+- **Setting up:** "X backup (Discord)" at the bottom of the menu. Make a bot at discord.com/developers/applications
+  (Bot → Reset Token; switch on **Message Content Intent**), add it to your server with View Channels and Read Message
+  History (OAuth2 → URL Generator → bot), then paste its token and the channel's link (right-click → Copy Link).
+  BT Feeder checks it straight away. The token syncs with the account like the other keys.
+- **When it's used:** on a refresh, an X account that failed on its Nitter server *and* on the other servers gets its
+  posts from the channel instead. The account's page then says "Nitter down: posts from Discord", and it doesn't count
+  as failed. Accounts ReadyBot doesn't post into the channel stay failed.
+- **No duplicates:** posts from either source are stored by their X post id, so a post that comes both ways is
+  stored once. A post already in BT Feeder is never replaced by the Discord copy (Nitter's has more: quotes, polls),
+  and when Nitter works again its copy takes over.
+- **What's read:** `functions/discord.js` reads the channel's newest messages (up to 300 since the last read on this
+  device) with your bot and keeps nothing. Any X link in a message counts: x.com, twitter.com, fxtwitter, vxtwitter,
+  fixupx… The text, pictures and video come from the message's embed; the post's time from its X id. A repost
+  goes to the account that reposted it when the message says "retweeted" / "reposted" and names that account.
+
 Keyboard: `w` wide view, `j`/`k` next/previous, `s` star, `m` read/unread, `o` open original, `r` refresh, `a` add feed, `/` search.
 
 ## Local testing

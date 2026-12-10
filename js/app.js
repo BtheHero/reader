@@ -7,6 +7,7 @@
   const API_URL = new URL("fetch", document.baseURI).href;
   const REDDIT_API = new URL("reddit", document.baseURI).href;
   const OG_API = new URL("og", document.baseURI).href;
+  const DISCORD_API = new URL("discord", document.baseURI).href;
   const BATCH = 45;                 // feeds per call; matches MAX_URLS in the function
   const REFRESH_EVERY = 30;         // a feed / account can be refreshed by hand once this many minutes (failures don't count)
   const STALE_MIN = 30;             // opening the reader refreshes feeds older than this
@@ -176,6 +177,110 @@
     });
     return '<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>' + x(title) + '</title><link rel="alternate" href="https://www.reddit.com' + x(path.split("?")[0]) + '"/>' + entries.join("") + "</feed>";
   }
+
+  // ---------- X backup: a Discord channel that ReadyBot (or a similar bot) posts X posts into ----------
+  // When no Nitter server can read an X account, its posts are taken from there, through your own Discord bot
+  // (functions/discord.js). Posts are stored by their X post id either way, so one that comes both ways is
+  // stored once, and a post Nitter already gave is never replaced by the plainer Discord copy.
+  const discordOn = () => !!(S.settings.discordToken && (S.settings.discordChannels || []).length);
+  let discordCursor = null;   // { channel id: newest message id read } (this device)
+
+  async function discordRead(channels, token, cursor) {
+    let res;
+    try {
+      res = await fetch(DISCORD_API, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, channels: channels.map(id => ({ id, after: (cursor && cursor[id]) || "" })) }) });
+    } catch (e) { throw new Error(navigator.onLine === false ? "You're offline" : "Couldn't reach the Discord reader"); }
+    if (res.status === 404) throw new Error("The Discord reader isn't available here (it runs on Cloudflare Pages)");
+    const d = await res.json().catch(() => null);
+    if (!d || !d.ok) throw new Error((d && d.error) || "The Discord reader answered " + res.status);
+    return d;
+  }
+
+  // Takes the down accounts' posts from Discord; returns how many of them it covered
+  async function discordBackup(down) {
+    if (!discordCursor) discordCursor = (await Store.get("discordCursor").catch(() => null)) || {};
+    const d = await discordRead(S.settings.discordChannels, S.settings.discordToken, discordCursor);
+    const byHandle = new Map(down.map(f => [f.x.toLowerCase(), f]));
+    const got = new Map();   // feed -> posts
+    for (const ch of d.channels) {
+      if (!ch.ok) continue;
+      for (const p of Parse.discordPosts(ch.messages)) {
+        let f = byHandle.get(p.user.toLowerCase()), item = p.item;
+        // Someone else's post that a followed account reposted
+        if (!f && p.repost) {
+          const h = p.mentions.find(h => byHandle.has(h.toLowerCase()));
+          if (h) { f = byHandle.get(h.toLowerCase()); item = { ...item, title: "RT @" + p.user + ": " + item.title }; }
+        }
+        if (!f) continue;
+        if (!got.has(f)) got.set(f, []);
+        if (!got.get(f).some(i => i.id === item.id)) got.get(f).push(item);
+      }
+      if (ch.messages.length) discordCursor[ch.id] = ch.messages[0].id;
+    }
+    let covered = 0;
+    for (const f of down) {
+      const items = got.get(f) || [];
+      if (items.length) f.discordSeen = true;
+      if (!f.discordSeen) continue;   // ReadyBot doesn't post this account
+      covered++;
+      f.error = "";
+      f.lastOk = Date.now();
+      f.viaDiscord = Date.now();
+      // New posts only: a post already here (from Nitter, or from Discord before) stays as it is
+      const fresh = items.filter(i => !S.items.has(f.id + "|" + i.id));
+      if (fresh.length) merge(f, { items: fresh });
+    }
+    Store.set("discordCursor", discordCursor).catch(() => {});
+    return covered;
+  }
+
+  // Channel ids from links (discord.com/channels/<server>/<channel>) or bare ids
+  function discordChannelIds(text) {
+    const ids = [];
+    for (const m of String(text || "").matchAll(/discord(?:app)?\.com\/channels\/(?:\d+|@me)\/(\d{15,22})|\b(\d{15,22})\b/g)) {
+      const id = m[1] || m[2];
+      if (!ids.includes(id)) ids.push(id);
+    }
+    return ids.slice(0, 10);
+  }
+
+  function applyDiscord() { $("discord-btn").textContent = "X backup (Discord): " + (discordOn() ? "On" : "Off"); }
+  $("discord-btn").onclick = async () => {
+    const r1 = await ask({ title: "X backup: Discord",
+      text: "When no Nitter server works for an X account, BT Feeder takes its posts from the Discord channel ReadyBot (or a similar bot) posts them into. A post that comes both ways shows once.\n\n" +
+        "1. discord.com/developers/applications → New Application → Bot: “Reset Token” and copy it. On the same page, switch on “Message Content Intent”.\n" +
+        "2. OAuth2 → URL Generator: tick “bot”, then “View Channels” and “Read Message History”. Open the link it makes and add the bot to your server.\n\nPaste the bot token:",
+      input: S.settings.discordToken || "", placeholder: "Bot token", ok: "Next", extra: discordOn() ? "Turn off" : "" });
+    if (r1.action === "cancel") return;
+    if (r1.action === "extra") {
+      delete S.settings.discordToken; delete S.settings.discordChannels;
+      saveSettings(); applyDiscord();
+      return toast("X backup turned off");
+    }
+    const token = r1.value.replace(/^Bot\s+/i, "").trim();
+    if (!token) return;
+    const r2 = await ask({ title: "X backup: Discord channel",
+      text: "The channel ReadyBot posts X posts into: in Discord, right-click it (or long-press) → Copy Link, and paste it here. Several channels: separate them with spaces.",
+      input: (S.settings.discordChannels || []).join(" "), placeholder: "https://discord.com/channels/…", ok: "Save" });
+    if (r2.action !== "ok") return;
+    const channels = discordChannelIds(r2.value);
+    if (!channels.length) return toast("That isn't a Discord channel link");
+    toast("Checking with Discord…");
+    let d;
+    try { d = await discordRead(channels, token, null); } catch (e) { return toast("Didn't work: " + e.message); }
+    const bad = d.channels.find(c => !c.ok);
+    if (bad) return toast("Didn't work: " + (bad.name ? "#" + bad.name + ": " : "") + bad.error);
+    S.settings.discordToken = token;
+    S.settings.discordChannels = channels;
+    saveSettings();
+    applyDiscord();
+    const posts = d.channels.reduce((n, c) => n + Parse.discordPosts(c.messages).length, 0);
+    const msgs = d.channels.reduce((n, c) => n + c.messages.length, 0);
+    toast(posts ? "X backup is on: " + posts + " X post" + (posts === 1 ? "" : "s") + " in " + d.channels.map(c => "#" + c.name).join(", ")
+      : msgs ? "Saved, but no X posts found in the last messages. Is “Message Content Intent” on for the bot?"
+      : "Saved. The channel is empty for now; X posts will be read from it when Nitter fails.");
+  };
 
   function applyReddit() { $("reddit-btn").textContent = "Reddit Client ID: " + (S.settings.redditId ? "On" : "Off"); }
   $("reddit-btn").onclick = async () => {
@@ -439,7 +544,7 @@
     }
     S.newKeys = new Set();
     loading(0, feeds.length, quiet);
-    let failed = 0, waiting = feeds.length, late = false, liveTimer = 0, settleTimer = 0, settle;
+    let failed = 0, fromDiscord = 0, waiting = feeds.length, late = false, liveTimer = 0, settleTimer = 0, settle;
     // ...or once all but a few stragglers (a tenth of the feeds) are in and a second has passed
     const settled = new Promise(r => { settle = r; });
     const stragglers = Math.floor(feeds.length / 10);
@@ -487,6 +592,13 @@
         live();
       });
       await Promise.all(retries);
+      // X accounts no Nitter server could read: their posts from the Discord channel, when that's set up
+      const down = feeds.filter(f => f.x && f.error);
+      if (down.length && discordOn()) {
+        const n = await discordBackup(down).catch(() => 0);
+        failed -= n; fromDiscord += n;
+        if (n) live();
+      }
     })();
     // Only posts that will actually show here count as new: not ones hidden by filters, blocks, hidden
     // Shorts, other views, or feeds kept to their group
@@ -502,7 +614,8 @@
       status("");
       const counted = [...S.newKeys];
       const added = visibleNew(counted);
-      const failNote = failed ? " · " + failed + " feed" + (failed === 1 ? "" : "s") + " failed" : "";
+      const failNote = (failed ? " · " + failed + " feed" + (failed === 1 ? "" : "s") + " failed" : "") +
+        (fromDiscord ? " · " + fromDiscord + " X account" + (fromDiscord === 1 ? "" : "s") + " from Discord" : "");
       const lateNote = late ? " · " + Math.max(1, waiting) + " still loading" : "";
       // Every feed in view is now refreshed: say when the next refresh is possible
       const nextIn = !quiet && !late && view ? refreshWait(view) : 0;
@@ -578,6 +691,7 @@
     if (f.x) Parse.xify(parsed, f.x);
     tidy(parsed, f.url);
     f.error = "";
+    delete f.viaDiscord;
     f.lastOk = Date.now();
     // (Reddit feeds keep their name: its API and its RSS feed name a subreddit differently)
     if (!f.customTitle && parsed.title && !(Parse.isReddit(f.url) && f.title)) f.title = parsed.title;
@@ -1171,7 +1285,7 @@
       link.href = f.siteUrl || f.url; link.target = "_blank"; link.rel = "noopener noreferrer";
       const total = [...S.items.values()].filter(i => i.feedId === f.id).length;
       info.append(el("h2", null, f.title), link, el("p", "pstats", total + (total === 1 ? " post" : " posts") + (c.feeds[f.id] ? " · " + c.feeds[f.id] + " unread" : "") +
-        (c.hidden[f.id] ? " · " + c.hidden[f.id] + " hidden by filters" : "") + (f.group ? " · in " + f.group : "") + (f.error ? " · last refresh failed" : "")));
+        (c.hidden[f.id] ? " · " + c.hidden[f.id] + " hidden by filters" : "") + (f.group ? " · in " + f.group : "") + (f.error ? " · last refresh failed" : "") + (f.viaDiscord ? " · Nitter down: posts from Discord" : "")));
       const edit = el("button", "btn", hasFilters(f) ? "Edit · Filtered" : "Edit & filter");
       edit.onclick = () => openFeedDialog(f);
       if (f.snoozeUntil > Date.now()) {
@@ -4658,7 +4772,7 @@
     async setSettings(s) {
       S.settings = s;
       await saveSettings();
-      applyTheme(); applyShorts(); applyScrollRead(); applyPreviews(); applyInvidious(); applyYtKey(); applyBlocked(); applyMuted(); applyReddit(); applyReading();
+      applyTheme(); applyShorts(); applyScrollRead(); applyPreviews(); applyInvidious(); applyYtKey(); applyBlocked(); applyMuted(); applyReddit(); applyDiscord(); applyReading();
       renderFeeds();
       renderCounts();
       renderList(true);
@@ -4743,6 +4857,7 @@
     applyBlocked();
     applyMuted();
     applyReddit();
+    applyDiscord();
     applyInvidious();
     applyYtKey();
     applyReading();

@@ -426,6 +426,80 @@ const Parse = (() => {
     return parsed;
   }
 
+  // ---- X posts relayed to a Discord channel (ReadyBot or a similar bot), the backup when Nitter fails ----
+
+  // A post link: x.com / twitter.com and the link fixers (fxtwitter, vxtwitter, fixupx…) or a Nitter server
+  const X_STATUS = /https?:\/\/(?:www\.|mobile\.)?([a-z0-9.-]+\.[a-z]{2,})\/([A-Za-z0-9_]{1,15})\/status(?:es)?\/(\d{8,22})/i;
+  const X_EPOCH = 1288834974657;   // X post ids start with their time (ms since this) in the top bits
+
+  // Discord's markdown (as the bot wrote it) -> simple HTML: links, bold/italics dropped, line breaks kept
+  function discordHtml(md) {
+    let s = escapeHtml(String(md || "").trim());
+    const links = [];
+    const keep = (html) => "\u0000" + (links.push(html) - 1) + "\u0000";
+    s = s.replace(/\[([^\]\n]{1,300})\]\(&lt;?(https?:\/\/[^\s)]+?)(?:&gt;)?\)/g, (m, t, u) => keep('<a href="' + u + '">' + t + "</a>"));
+    s = s.replace(/&lt;(https?:\/\/[^\s]+?)&gt;/g, "$1");
+    s = s.replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, (u) => keep('<a href="' + u + '">' + u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 60) + "</a>"));
+    s = s.replace(/(^|\s)@([A-Za-z0-9_]{1,15})\b/g, (m, sp, h) => sp + keep('<a href="https://x.com/' + h + '">@' + h + "</a>"));
+    s = s.replace(/\*\*|__|~~|\|\|/g, "").replace(/(^|\s)[*_](?=\S)|(?<=\S)[*_](?=\s|$)|^&gt;\s?/gm, "$1");
+    s = s.replace(/\u0000(\d+)\u0000/g, (m, n) => links[n]);
+    return s ? "<p>" + s.replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br>") + "</p>" : "";
+  }
+
+  // Discord messages -> [{ user, mentions, item }] for every message about an X post. item is shaped like a
+  // Nitter post after xify (id "x:<post id>", x.com link), so the same post from either source is stored once.
+  // user is the account that wrote the post; mentions are other handles the message names (whose repost it may be).
+  function discordPosts(messages) {
+    const out = [];
+    for (const msg of messages || []) {
+      const embeds = msg.embeds || [];
+      const places = [msg.content, ...embeds.flatMap(e => [e.url, e.author && e.author.url, e.description, e.title, ...(e.fields || []).map(f => f.value)])];
+      let m = null;
+      for (const p of places) if (p && (m = X_STATUS.exec(p))) break;
+      if (!m) continue;
+      const user = m[2], id = m[3];
+      if (X_RESERVED.has(user.toLowerCase())) continue;
+      // The embed for this post (Discord sends one per picture, all with the same address), else the first one
+      const own = embeds.filter(e => (e.url && e.url.includes(id)) || (e.author && e.author.url && e.author.url.includes(id)));
+      const main = own[0] || embeds.find(e => e.description) || null;
+      const pics = [];
+      const add = (u) => { if (u && /^https:/.test(u) && !pics.includes(u)) pics.push(u); };
+      for (const e of own.length ? own : main ? [main] : []) { if (e.image) add(e.image.url); }
+      for (const a of msg.attachments || []) if (/^image\//.test(a.content_type) || /\.(jpe?g|png|webp|gif)(\?|$)/i.test(a.url)) add(a.url);
+      if (!pics.length && main && main.thumbnail && (main.thumbnail.width || 999) >= 200) add(main.thumbnail.url);
+      // The text: the embed's, else the message's own words without the link
+      let text = main && main.description ? main.description : "";
+      if (!text) text = String(msg.content || "").replace(new RegExp("<?" + X_STATUS.source + "[^\\s>]*>?", "ig"), "").trim();
+      let html = discordHtml(text);
+      // A repost or reply, when the bot says so
+      const said = (msg.content || "") + " " + (main && main.title || "") + " " + (main && main.author && main.author.name || "");
+      const rt = /\b(retweet(?:ed)?|repost(?:ed)?|RT)\b/i.test(said);
+      const reply = /\b(repl(?:y|ied)|replying to)\b/i.exec(said) && /@([A-Za-z0-9_]{1,15})/.exec(text);
+      const title = plain(html) || (pics.length ? "(picture)" : "(post)");
+      // Video: the file itself when the embed gives it (video.twimg.com), else marked for the usual X player
+      const vids = [...embeds.map(e => e.video && e.video.url), ...(msg.attachments || []).filter(a => /^video\//.test(a.content_type)).map(a => a.url)].filter(Boolean);
+      const vsrc = vids.find(u => /video\.twimg\.com|\.mp4(\?|$)/i.test(u)) || "";
+      const video = vids.length || own.some(e => e.type === "video" || e.type === "gifv") ? { kind: "x", id, ...(vsrc ? { src: vsrc, gif: /tweet_video\//.test(vsrc) } : {}) } : null;
+      html += pics.slice(video ? 1 : 0).map(u => '<p><img src="' + escapeHtml(u) + '"></p>').join("");
+      const mentions = [...said.matchAll(/@([A-Za-z0-9_]{1,15})/g), ...said.matchAll(/\b(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_]|\/status)/gi)]
+        .map(x => x[1]).filter(h => h.toLowerCase() !== user.toLowerCase());
+      let date = Number((BigInt(id) >> 22n)) + X_EPOCH;
+      if (!(date > X_EPOCH) || date > Date.now() + 86400000) date = Date.parse((main && main.timestamp) || "") || 0;
+      out.push({
+        user, mentions, repost: rt,
+        item: {
+          id: "x:" + id,
+          title: reply ? "R to @" + reply[1] + ": " + title : title,
+          link: "https://x.com/" + user + "/status/" + id,
+          date, author: "@" + user, html,
+          image: pics[0] || "",
+          video
+        }
+      });
+    }
+    return out;
+  }
+
   // ---- Reddit ----
 
   const isReddit = (u) => /(^|\.)reddit\.com$/i.test(hostOf(u));
@@ -653,5 +727,5 @@ const Parse = (() => {
     return { to, parent, poll };
   }
 
-  return { xName, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
+  return { xName, discordPosts, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
 })();
