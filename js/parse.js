@@ -252,7 +252,18 @@ const Parse = (() => {
     ).join("");
   }
 
+  // Some sites put a tiny thumbnail in their feed but can serve the same picture at any size: ask for a big one.
+  // Sky News Arabia: images.skynewsarabia.com/images/v1/2026/12/11/1910453/95/53/1-1910453.JPG (width/height in the path)
+  function bigImage(url) {
+    return String(url || "").replace(/^(https?:\/\/images\.skynewsarabia\.com\/images\/v\d+\/\d{4}\/\d\d\/\d\d\/\d+\/)(\d+)\/(\d+)\//,
+      (m, pre, w, h) => +w < 1200 ? pre + "1200/675/" : m);
+  }
+
   function imageOf(el, html, base) {
+    return bigImage(imageOfRaw(el, html, base));
+  }
+
+  function imageOfRaw(el, html, base) {
     for (const name of ["thumbnail", "content"]) {
       const m = [...el.getElementsByTagName("*")].find(d => d.localName === name && d.namespaceURI && /mrss|media/.test(d.namespaceURI) && d.getAttribute("url") &&
         (name === "thumbnail" || d.getAttribute("medium") === "image" || /^image\//.test(d.getAttribute("type") || "") || /\.(jpe?g|png|gif|webp|avif)(\?|$)/i.test(d.getAttribute("url"))));
