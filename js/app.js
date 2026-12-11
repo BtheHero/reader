@@ -183,6 +183,8 @@
   // functions/xapi.js asks X the way x.com does. Posts come out shaped like Nitter's (Parse.xTimeline), keyed by
   // their X post id, so they never duplicate posts from Nitter or Discord. The cookies stay on this device.
   const xSessionOn = () => !!(S.settings.xAuth && S.settings.xAuth.token && S.settings.xAuth.ct0);
+  // Nitter can be switched off in Settings: X accounts are then read only through the X session (and Discord)
+  const nitterOn = () => !S.settings.nitterOff;
   let xPause = 0, xPauseWhy = "";   // until then (X's limit reached, or the session refused), Nitter only
 
   // Reads the accounts it can; hands each one read to done(feed, { ok, parsed }) and returns the rest
@@ -295,7 +297,8 @@
   // When no Nitter server can read an X account, its posts are taken from there, through your own Discord bot
   // (functions/discord.js). Posts are stored by their X post id either way, so one that comes both ways is
   // stored once, and a post Nitter already gave is never replaced by the plainer Discord copy.
-  const discordOn = () => !!(S.settings.discordToken && (S.settings.discordChannels || []).length);
+  const discordSet = () => !!(S.settings.discordToken && (S.settings.discordChannels || []).length);
+  const discordOn = () => discordSet() && !S.settings.discordOff;   // set up, and not switched off in Settings
   let discordCursor = null;   // { channel id: newest message id read } (this device)
 
   async function discordRead(channels, token, cursor) {
@@ -358,18 +361,18 @@
     return ids.slice(0, 10);
   }
 
-  function applyDiscord() { $("discord-btn").textContent = "X backup (Discord): " + (discordOn() ? "On" : "Off"); }
+  function applyDiscord() { $("discord-btn").textContent = "X backup (Discord): " + (discordOn() ? "On" : discordSet() ? "Paused" : "Off"); }
   $("discord-btn").onclick = async () => {
     const r1 = await ask({ title: "X backup: Discord",
       text: "When no Nitter server works for an X account, BT Feeder takes its posts from the Discord channel ReadyBot (or a similar bot) posts them into. A post that comes both ways shows once.\n\n" +
         "1. discord.com/developers/applications → New Application → Bot: “Reset Token” and copy it. On the same page, switch on “Message Content Intent”.\n" +
         "2. OAuth2 → URL Generator: tick “bot”, then “View Channels” and “Read Message History”. Open the link it makes and add the bot to your server.\n\nPaste the bot token:",
-      input: S.settings.discordToken || "", placeholder: "Bot token", ok: "Next", extra: discordOn() ? "Turn off" : "" });
+      input: S.settings.discordToken || "", placeholder: "Bot token", ok: "Next", extra: discordSet() ? "Remove" : "" });
     if (r1.action === "cancel") return;
     if (r1.action === "extra") {
       delete S.settings.discordToken; delete S.settings.discordChannels;
       saveSettings(); applyDiscord();
-      return toast("X backup turned off");
+      return toast("X backup (Discord) removed");
     }
     const token = r1.value.replace(/^Bot\s+/i, "").trim();
     if (!token) return;
@@ -647,7 +650,7 @@
     S.refreshing = true;
     // X accounts: on a main server while one is working (back from the backup as soon as one is), and straight
     // to the backup while none is, instead of failing first
-    if (feeds.some(f => f.x)) {
+    if (nitterOn() && feeds.some(f => f.x)) {
       try {
         await nitterHosts();
         const main = nitterCache.live || [];
@@ -696,7 +699,7 @@
         const parsed = r.parsed || (r.ok ? Parse.parseFeed(r.body, r.finalUrl || f.url) : null);
         if (!parsed) {
           f.error = r.ok ? "This address no longer returns a feed" : YT_FEED.test(f.url) && !S.settings.ytKey ? YT_HELP : Parse.isReddit(f.url) && !S.settings.redditId ? (r.error || "Failed") + ". If Reddit has stopped its RSS feeds, add a Reddit Client ID in Settings." : r.error;
-          if (f.x) retries.push(retryX(f).catch(() => { failed++; })); else failed++;
+          if (f.x && nitterOn()) retries.push(retryX(f).catch(() => { failed++; })); else failed++;
           return;
         }
         apply(f, parsed);
@@ -705,7 +708,12 @@
     // X accounts: through your own X session first when it's set up; the ones it couldn't read go to Nitter
     const viaX = xSessionOn() ? feeds.filter(f => f.x) : [];
     const others = feeds.filter(f => !viaX.includes(f));
-    const nitter = (list) => list.length ? fetchBatch(list.map(f => f.url), (i, r) => handle(list[i], r)) : null;
+    // (with Nitter switched off, X accounts the X session couldn't read fail here, and Discord may still have them)
+    const nitterOff = (f) => ({ ok: false, error: "Nitter is off in Settings" + (xSessionOn() ? " and the X session couldn't read this account" : ": set up an X session to read X accounts") });
+    const nitter = (list) => {
+      if (!nitterOn()) { list.filter(f => f.x).forEach(f => handle(f, nitterOff(f))); list = list.filter(f => !f.x); }
+      return list.length ? fetchBatch(list.map(f => f.url), (i, r) => handle(list[i], r)) : null;
+    };
     let xIssue = "";
     const all = (async () => {
       await Promise.all([
@@ -847,7 +855,7 @@
   const X_POST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15}|i)\/status\/(\d+)/;
   function viewLink(u, f) {
     const m = X_POST.exec(u || "");
-    if (!m) return u;
+    if (!m || !nitterOn()) return u;
     const h = (f && f.x && NITTER_ALLOWED.concat(NITTER_BACKUP, nitterCache ? nitterCache.known : []).includes(host(f.url)) && host(f.url))
       || (nitterCache && nitterCache.hosts[0]) || NITTER_ALLOWED[0];
     return "https://" + h + "/" + m[1] + "/status/" + m[2];
@@ -858,6 +866,7 @@
     let u;
     try { u = new URL(url); } catch (e) { return ""; }
     if (!NITTER_ALLOWED.includes(u.hostname) && !NITTER_BACKUP.includes(u.hostname)) {
+      if (!nitterOn()) return "";
       await nitterHosts();
       if (!nitterCache.known.includes(u.hostname)) return "";
     }
@@ -926,9 +935,31 @@
     return found;
   }
 
-  // An X account: ask the best few Nitter servers at once and keep the first that answers with a feed
-  // If they all fail (they sometimes go down together), try the rest before giving up.
+  // An X account: through your own X session first when it's set up; then ask the best few Nitter servers at
+  // once and keep the first that answers with a feed. If they all fail (they sometimes go down together), try
+  // the rest before giving up.
   async function lookupX(user) {
+    let xIssue = "";
+    if (xSessionOn() && Date.now() >= xPause) {
+      let got = null;
+      try { await xapiCall(S.settings.xAuth, [{ handle: user, id: "" }], (r) => { got = r; }); }
+      catch (e) { xIssue = e.message; }
+      const parsed = got && got.ok ? Parse.xTimeline(got.body, user) : null;
+      if (parsed && parsed.items.length) {
+        // Stored like a Nitter account (the address is only its identity), so Nitter can stand in later
+        const h = (nitterCache && nitterCache.hosts[0]) || NITTER_ALLOWED[0];
+        if (!parsed.title) parsed.title = "@" + user;
+        return [{ url: "https://" + h + "/" + user + "/rss", parsed, x: user, xid: got.id || "", viaX: true }];
+      }
+      if (got && !got.ok) {
+        xIssue = got.error || "failed";
+        if (got.status === 404) throw new Error("@" + user + ": " + xIssue + ".");
+      } else if (got) xIssue = "no posts found for @" + user;
+    } else if (xSessionOn()) xIssue = xPauseWhy || "paused for now";
+    if (!nitterOn()) {
+      throw new Error(xSessionOn() ? "Couldn't load @" + user + " with your X session (" + xIssue + "). Nitter is off in Settings."
+        : "Nitter is off in Settings: set up an X session (Settings → X) to find X accounts.");
+    }
     const hosts = await nitterHosts();
     for (const group of [hosts.slice(0, 4), hosts.slice(4)]) {
       if (!group.length) continue;
@@ -939,7 +970,7 @@
         if (parsed) return [{ url: urls[i], parsed: Parse.xify(parsed, user), x: user }];
       }
     }
-    throw new Error("Couldn't load @" + user + " right now. The account may not exist or be private, or the Nitter servers are busy. Try again in a few minutes.");
+    throw new Error("Couldn't load @" + user + " right now. The account may not exist or be private, or the Nitter servers are busy. Try again in a few minutes." + (xIssue ? " (X session: " + xIssue + ")" : ""));
   }
 
   // The subscription this feed already is, even when reached through another address (/feed vs /rss)
@@ -950,11 +981,12 @@
       (first && f.title === (parsed.title || f.title) && S.items.has(f.id + "|" + (first.id || first.link))));
   }
 
-  async function addFeed(url, parsed, x) {
+  async function addFeed(url, parsed, x, xid) {
     const existing = subscribedTo(url, parsed);
     if (existing) { selectView("feed:" + existing.id); throw new Error("You're already subscribed to " + existing.title + "."); }
     const feed = { id: uid(), url, title: parsed.title || host(parsed.siteUrl || url), siteUrl: parsed.siteUrl, added: Date.now(), lastFetch: Date.now(), error: "" };
     if (x) feed.x = x;
+    if (x && xid) feed.xid = xid;
     if ($("add-podcast").checked && (YT_FEED.test(url) || parsed.items.some(i => i.video && i.video.kind === "youtube"))) { feed.podcast = true; feed.podMin = 60; }
     const group = $("add-group").value.trim().replace(/\s+/g, " ");
     if (group) feed.group = group;
@@ -2090,7 +2122,7 @@
   // Find an X post's video file on Nitter: the feed's own server first, then two others, in one call
   async function xVideoSrc(it) {
     const m = /x\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d+)/.exec(it.link || "");
-    if (!m) return null;
+    if (!m || !nitterOn()) return null;
     const f = feedById(it.feedId) || {};
     const hosts = [f.x ? new URL(f.url).hostname : "", ...(await nitterHosts())].filter((h, i, a) => h && a.indexOf(h) === i).slice(0, 3);
     const urls = hosts.map(h => "https://" + h + "/" + m[1] + "/status/" + m[2]);
@@ -2854,7 +2886,7 @@
     return r && !r.failed ? r : null;
   }
   async function lookupReplies() {
-    if (xrBusy || !xrWanted.size) return;
+    if (xrBusy || !xrWanted.size || !nitterOn()) return;
     xrBusy = true;
     const ids = [...xrWanted.keys()].slice(0, 40);
     const who = ids.map(id => xrWanted.get(id));
@@ -3009,6 +3041,7 @@
   async function xBio(h) {
     const k = h.toLowerCase(), had = XB.get(k);
     if (had && Date.now() - had.at < (had.failed ? 3600000 : 86400000)) return had.failed ? null : had;
+    if (!nitterOn()) return null;
     const f = xFollowed(h);
     const hosts = [f ? host(f.url) : "", ...(await nitterHosts())].filter((x, i, a) => x && a.indexOf(x) === i).slice(0, 3);
     let got = null;
@@ -3207,7 +3240,7 @@
   }
 
   async function lookupProfiles() {
-    if (xpBusy || !xpWanted.size) return;
+    if (xpBusy || !xpWanted.size || !nitterOn()) return;
     xpBusy = true;
     const handles = [...xpWanted].slice(0, 40);
     handles.forEach(h => xpWanted.delete(h));
@@ -4164,7 +4197,17 @@
     ]);
     section("X (Twitter)", [
       row("X session", "Read X accounts signed in with your own X cookies (a spare account), before Nitter", { value: settingValue("xsession-btn"), go: click("xsession-btn") }),
-      row("X backup (Discord)", "When Nitter fails, take X posts from the Discord channel ReadyBot posts them into", { value: settingValue("discord-btn"), go: click("discord-btn") })
+      row("Use Nitter", "Read X accounts (and find new ones) through Nitter servers when the X session can't. Off: X session and Discord only", { toggle: nitterOn(), go: () => {
+        if (nitterOn()) S.settings.nitterOff = true; else delete S.settings.nitterOff;
+        saveSettings();
+        toast(nitterOn() ? "Nitter is on" : xSessionOn() ? "Nitter is off: X accounts are read with your X session only" : "Nitter is off: set up an X session to keep reading X accounts");
+      } }),
+      row("X backup (Discord)", "When Nitter fails, take X posts from the Discord channel ReadyBot posts them into", { value: settingValue("discord-btn"), go: click("discord-btn") }),
+      discordSet() ? row("Use Discord backup", "Take X posts from the Discord channel when the other sources fail (its setup is kept while off)", { toggle: !S.settings.discordOff, go: () => {
+        if (S.settings.discordOff) delete S.settings.discordOff; else S.settings.discordOff = true;
+        saveSettings(); applyDiscord();
+        toast(S.settings.discordOff ? "Discord backup paused" : "Discord backup on");
+      } }) : null
     ]);
     section("Reddit", [
       row("Reddit Client ID", "Read subreddits through Reddit's API (your own app) instead of RSS", { value: settingValue("reddit-btn"), go: click("reddit-btn") })
@@ -4278,7 +4321,7 @@
       b.type = "button";
       b.setAttribute("aria-pressed", r === addState.picked);
       const subscribed = !!subscribedTo(r.url, p);
-      b.append(el("b", null, p.title || host(r.url)), el("span", "url", r.x ? "x.com/" + r.x + " · via " + host(r.url) : r.url.replace(/^https?:\/\//, "")), el("span", "info", subscribed ? "Already following" : feedInfo(p)));
+      b.append(el("b", null, p.title || host(r.url)), el("span", "url", r.x ? "x.com/" + r.x + " · via " + (r.viaX ? "your X session" : host(r.url)) : r.url.replace(/^https?:\/\//, "")), el("span", "info", subscribed ? "Already following" : feedInfo(p)));
       b.onclick = () => { addState.picked = r; addMessage(""); showAddResults(); };
       li.append(b);
       ul.append(li);
@@ -4361,7 +4404,7 @@
 
   async function subscribe(r) {
     try {
-      await addFeed(r.url, r.parsed, r.x);
+      await addFeed(r.url, r.parsed, r.x, r.xid);
       $("add-dialog").close();
     } catch (err) {
       addMessage(err.message, true);
