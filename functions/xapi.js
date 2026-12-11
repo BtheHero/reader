@@ -13,6 +13,7 @@
 // script (kept for six hours), with the last known ones as a fallback.
 
 const MAX_USERS = 20;     // each costs one or two requests to X; the free plan allows 50 per call
+const PARALLEL = 3;       // accounts read at the same time
 const TIMEOUT_MS = 10000;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 // x.com's public web app token (the same for everyone; it identifies the web app, not a person)
@@ -59,19 +60,22 @@ export async function onRequestPost({ request, waitUntil }) {
   const work = (async () => {
     try {
       await loadOps(waitUntil);
-      // One account at a time, so X doesn't see a burst from one session
-      for (let i = 0; i < users.length; i++) {
-        const r = await readUser(users[i], session);
-        if (r.ok) await line('{"i":' + i + ',"ok":true,"id":' + JSON.stringify(r.id) + ',"body":' + r.body + "}");
-        else {
-          await line(JSON.stringify({ i, ok: false, status: r.status, error: r.error }));
+      // A few accounts at a time (PARALLEL), so a refresh is quick without X seeing a big burst from one session
+      let next = 0, stop = null;
+      const worker = async () => {
+        while (next < users.length) {
+          const i = next++;
           // The session itself was refused, or X wants a pause: the rest would fail the same way
-          if (r.status === 401 || r.status === 403 || r.status === 429) {
-            for (let k = i + 1; k < users.length; k++) await line(JSON.stringify({ i: k, ok: false, status: r.status, error: r.error }));
-            break;
+          if (stop) { await line(JSON.stringify({ i, ok: false, status: stop.status, error: stop.error })); continue; }
+          const r = await readUser(users[i], session);
+          if (r.ok) await line('{"i":' + i + ',"ok":true,"id":' + JSON.stringify(r.id) + ',"body":' + r.body + "}");
+          else {
+            await line(JSON.stringify({ i, ok: false, status: r.status, error: r.error }));
+            if (!stop && (r.status === 401 || r.status === 403 || r.status === 429)) stop = r;
           }
         }
-      }
+      };
+      await Promise.all(Array.from({ length: Math.min(PARALLEL, users.length) }, worker));
     } catch (e) {
       await line(JSON.stringify({ fatal: true, error: String(e && e.message || e) }));
     }
