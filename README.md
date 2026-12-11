@@ -25,6 +25,21 @@ the people button at the left of the top bar.
 - The **Groups** tab (instead of Videos) shows one group's timeline at a time, with chips at the top to switch
   groups; ⚙ chooses which groups appear there (all of them until you choose). The choice syncs with the account.
 
+### Settings
+
+The ⚙ button opens Settings: your account, a search over every setting, quick switches (theme, hide read posts, mark
+read while scrolling, text previews), and one row per category, each its own page: **Reading** (article text with a
+live sample, timeline switches, Today, Groups tab), **Alerts & feed health**, **Filtering** (muted words as chips,
+blocked accounts with Unblock, Shorts, feeds with their own filters), **Sources** (X, YouTube, Reddit, Telegram),
+**Podcasts & music** (sleep timer, skip silence, music bots), **Library & data** (starred, read later, liked songs,
+saved searches, OPML import / export, where your data is kept) and **App** (updates in the Android app). Rows show a
+badge when something needs you ("2 to check", "Update"). Back returns from a page to the main Settings page.
+
+### Open post
+
+A thin bar under the top bar shows how far down the post you are, and **Next** (bottom right, or `j`) opens the next
+post in the timeline without going back to it.
+
 ### Reading flow
 
 - **Read on scroll:** a post you've seen and scrolled past counts as read (switch: "Read on scroll" at the bottom of
@@ -63,7 +78,7 @@ the people button at the left of the top bar.
   Apache-2.0, loaded the first time it's needed). The result is kept with the post. A feed can be set to "Always load
   the full article" in its Edit dialog.
 - **Read later** (bookmark on a post, in the open post's bar, or `b`): its own list in the menu and in Settings →
-  Favourites, newest saved first. Saved posts are never pruned.
+  Library & data, newest saved first. Saved posts are never pruned.
 - **Listen** (speaker in the open post's bar, or `l`): reads the post aloud with the device's voice (Android's
   text-to-speech in the app, the browser's speech elsewhere). Stops when you leave the post.
 - **Translate** (⋯ or `t`): each paragraph through Google Translate into your device's language, straight from the
@@ -73,14 +88,15 @@ the people button at the left of the top bar.
 ### Keeping up
 
 - **Today** (menu, or Settings → Reading): a digest of the last 24 hours, at most 3 posts per feed, grouped by group.
-- **Post alerts** (Settings → Alerts and feeds, or a feed's Edit dialog): a notification when chosen feeds post. In the
+- **Post alerts** (Settings → Alerts & feed health, or a feed's Edit dialog): a notification when chosen feeds post. In the
   Android app a background check (about every 15 minutes, `AlertJob.java`) fetches those feeds through the fetcher,
   even with the app closed; tapping the alert opens the feed. In a browser, alerts come while BT Feeder is open
   (a background tab counts), checking those feeds every 15 minutes.
 - **Snooze** a feed for a day, 3 days, a week or a month (its Edit dialog): its posts stay off your timelines (still on
   its own page) until then. Snoozed feeds show a "z" in the sidebar.
-- **Feed health** (Settings → Alerts and feeds): feeds that fail to load or haven't posted in two months, with
-  Unfollow.
+- **Feed health** (Settings → Alerts & feed health): a count of feeds working, not loading and quiet for two months,
+  then the ones to look at: **Retry** on a feed that fails to load, **Unfollow** on a quiet one (or tap it to edit it),
+  and "Unfollow all".
 
 ### Finding and organising
 
@@ -230,7 +246,7 @@ The **Music** tab plays songs from a folder on your device.
   or from lyrics embedded in the file.
 - **Search** (🔍 in the Music tab) looks in your music (songs, artists, albums) and everywhere: Deezer's whole catalogue
   (songs with previews, artists with their top songs, albums), or iTunes' when Deezer can't be reached.
-- **Music downloader bot:** set the Telegram bot you use to download songs by name (Settings → Music downloader bot).
+- **Music downloader bot:** set the Telegram bot you use to download songs by name (Settings → Sources, or Podcasts & music).
   Songs you don't have get a ⤓ button (and "Get it with @bot" in ⋯, and on the search page for what you typed): it
   opens that bot in Telegram with "Artist - Title" already typed in (also copied), you press Send. Bots can't message
   each other, so forward what it sends you to your BT Feeder bot to add it to your music.
@@ -241,7 +257,7 @@ The **Music** tab plays songs from a folder on your device.
   About, Up next). ⋯ on a song: play next, add to queue, add to a playlist, like, go to album / artist, song info.
   In the Android app it keeps playing with the screen off, with previous / play / next in the notification and on
   headphones. Playing music stops a podcast, and the other way round.
-- **Songs from Telegram:** connect your own Telegram bot (Settings → Songs from Telegram, or the folder button in
+- **Songs from Telegram:** connect your own Telegram bot (Settings → Sources, or Podcasts & music, or the folder button in
   Music): make one with @BotFather (`/newbot`) and paste its token. Then send or forward songs to the bot (from music
   bots too: forward their files). BT Feeder asks Telegram for the bot's new messages when it opens, every two minutes
   while it's open, and when the Music tab opens; audio files (and audio sent as files, like FLAC) are downloaded and
@@ -275,7 +291,7 @@ The **Music** tab plays songs from a folder on your device.
 
 ### X through your own X session (optional)
 
-"X session" in Settings (X section) reads X accounts the way x.com itself does, signed in with the cookies of an X
+"X session" in Settings → Sources reads X accounts the way x.com itself does, signed in with the cookies of an X
 account (`auth_token` and `ct0`, from a computer's browser: F12 → Application / Storage → Cookies → x.com).
 
 - **Use a spare account.** X doesn't allow automated reading and can lock the account. The cookies are a full sign-in:
@@ -283,7 +299,7 @@ account (`auth_token` and `ct0`, from a computer's browser: F12 → Application 
 - **Order:** X session first; accounts it can't read go to the Nitter servers, then to the Discord backup.
 - **Finding accounts:** typing an X account (x.com/name or @name) in the Follow dialog looks it up with the X session
   too, before Nitter, so new accounts can be found while Nitter is down.
-- **Switching sources off:** Settings → X has "Use Nitter" and (once Discord is set up) "Use Discord backup". With
+- **Switching sources off:** Settings → Sources lists the ways X accounts are read, numbered in the order they're tried (X session, Nitter, Discord backup), with switches for Nitter and (once Discord is set up) the Discord backup. With
   Nitter off, X accounts are read and found only with the X session (then Discord), X links open on x.com, and the
   extras that only Nitter gives (account cards' bios, reply labels, video lookups for older posts) are skipped.
   Pausing Discord keeps its bot token and channels.
@@ -359,7 +375,7 @@ a new build, and adds what a website can't do:
   while the page says you're watching a video (a video playing in a post, or a podcast's video made big).
 - The Music tab's folder (see Music).
 - **Updates itself:** the app checks the build number published next to the APK (`version.txt` on the `app-latest`
-  release) on launch (at most every 6 hours) and from **Settings → App update**. "Update" downloads the new APK inside
+  release) on launch (at most every 6 hours) and from **Settings → App**. "Update" downloads the new APK inside
   the app and installs it over itself through Android's package installer (`Updater.java`): Android asks once to allow
   installs from BT Feeder, then shows its confirm screen (from Android 12, not any more once BT Feeder has installed
   itself once). The app closes to update; open it again. The web part never needs this: it's the live site.

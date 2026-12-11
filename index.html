@@ -100,9 +100,11 @@
         <a class="icon" id="open-btn" title="Open original (o)" aria-label="Open original" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
         <button class="icon" id="reader-more" title="More" aria-label="More"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
       </header>
+      <div class="readprog" aria-hidden="true"><i id="read-prog"></i></div>
       <div class="scroll" id="reader-scroll">
         <div class="article" id="article"></div>
       </div>
+      <button class="nextpost" id="next-btn" title="Next post (j)" hidden>Next<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
     </article>
     <section class="music" id="music" aria-label="Music">
       <header class="bar">
@@ -125,7 +127,7 @@
     <section class="settings" id="settings" aria-label="Settings">
       <header class="bar">
         <button class="icon back" id="settings-back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></svg></button>
-        <h1>Settings</h1>
+        <h1 id="settings-title">Settings</h1>
       </header>
       <div class="scroll"><div class="setbody" id="setbody"></div></div>
     </section>

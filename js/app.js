@@ -2002,7 +2002,19 @@
     $("star-btn").hidden = $("read-btn").hidden = !!it.virtual;
     document.body.classList.add("reading");
     if (!fromHistory && !(history.state && history.state.article)) history.pushState({ article: key }, "");
+    // Next: the post after this one in the timeline (none for a quoted post or the last one)
+    const at = S.shown.indexOf(S.current);
+    $("next-btn").hidden = at < 0 || at >= S.shown.length - 1;
+    readProgress();
   }
+
+  // How far down the open post you are, as a thin bar under the top bar
+  function readProgress() {
+    const sc = $("reader-scroll"), room = sc.scrollHeight - sc.clientHeight;
+    $("read-prog").style.width = (room > 0 ? Math.min(100, sc.scrollTop / room * 100) : 0) + "%";
+  }
+  $("reader-scroll").addEventListener("scroll", readProgress, { passive: true });
+  $("next-btn").onclick = () => step(1);
 
   function closeArticle() {
     document.body.classList.remove("reading");
@@ -4122,7 +4134,11 @@
     if (document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
     if (document.body.classList.contains("reading")) return closeArticle();
     if (Music.back()) return;
-    if (document.body.classList.contains("insettings")) closeSettings();
+    if (document.body.classList.contains("insettings")) {
+      // Back from a settings page: to the main settings page
+      if (setPage && !(history.state && history.state.setpage)) { setPage = ""; renderSettings(); return; }
+      closeSettings();
+    }
   });
 
   // ---------- Settings ----------
@@ -4130,19 +4146,37 @@
   // so each setting still works exactly one way; the page redraws whenever one of them changes.
   const onOff = (v) => /^(On|Hidden)$/.test(v);
   function settingValue(id) { return ($(id).textContent.split(": ")[1] || "").trim(); }
+  // The main page holds the account, a search, the switches changed most and one row per category; each category
+  // is a page of its own. setPage is "" on the main page, else the category's id.
+  let setPage = "", setQuery = "";
+  const SET_PAGES = [
+    ["reading", "Reading", "M4 5.5h6a2 2 0 0 1 2 2V19a1.5 1.5 0 0 0-1.5-1.5H4zM20 5.5h-6a2 2 0 0 0-2 2V19a1.5 1.5 0 0 1 1.5-1.5H20z"],
+    ["health", "Alerts & feed health", "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0"],
+    ["filtering", "Filtering", "M4 5h16l-6 7.5V19l-4-2v-4.5z"],
+    ["sources", "Sources", "M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8M6 18h.01"],
+    ["media", "Podcasts & music", "M4 15v-3a8 8 0 0 1 16 0v3M3.5 14h4.5v6.5H5.3a1.8 1.8 0 0 1-1.8-1.8zM16 14h4.5v4.7a1.8 1.8 0 0 1-1.8 1.8H16z"],
+    ["library", "Library & data", "M5 4.5h4v15H5zM10.5 4.5h4v15h-4zM15.5 5.5l3.8-1 3.2 14.6-3.8.9z"],
+    ["app", "App", "M8 3.5h8a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 19V5A1.5 1.5 0 0 1 8 3.5zM11 17.5h2"]
+  ];
   function renderSettings() {
     const body = $("setbody");
-    const top = body.parentNode.scrollTop;
+    const scroller = body.parentNode, top = scroller.scrollTop;
+    const typing = document.activeElement && document.activeElement.id === "set-q";
+    const caret = typing ? document.activeElement.selectionStart : 0;
     body.textContent = "";
-    const section = (title, rows) => {
+    let out = body;   // where sections go (a hidden box while searching)
+    const svg = (d) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", d); s.append(p); return s; };
+    const section = (title, rows, note) => {
       const sec = el("section", "setsec");
-      sec.append(el("h2", null, title));
+      if (title) sec.append(el("h2", null, title));
       const card = el("div", "setcard");
+      if (note) card.append(el("p", "setnote", note));
       rows.filter(Boolean).forEach(r => card.append(r));
       sec.append(card);
-      body.append(sec);
+      out.append(sec);
+      return card;
     };
-    // A row: label (and a line of explanation); on the right a switch, a value, or nothing
+    // A row: label (and a line of explanation); on the right a switch, a value, a badge, or nothing
     const row = (label, sub, opts) => {
       const b = el("button", "setrow" + (opts.danger ? " danger" : ""));
       b.type = "button";
@@ -4154,85 +4188,386 @@
         b.setAttribute("role", "switch");
         b.setAttribute("aria-checked", String(!!opts.toggle));
         b.append(el("span", "switch" + (opts.toggle ? " on" : "")));
-      } else if (opts.value != null) b.append(el("span", "setval", opts.value));
-      if (!opts.toggle && opts.toggle !== false) b.append(el("span", "chev", "›"));
+      } else if (opts.value != null) b.append(el("span", "setval" + (opts.good ? " s-good" : ""), opts.value));
+      if (opts.toggle == null) b.append(el("span", "chev", "›"));
       b.onclick = () => { opts.go(); setTimeout(() => { if (document.body.classList.contains("insettings")) renderSettings(); }, 50); };
       return b;
     };
+    // Choices side by side, one of them picked
+    const seg = (label, choices, cur, pick) => {
+      const box = el("div", "setseg");
+      box.setAttribute("role", "radiogroup");
+      box.setAttribute("aria-label", label);
+      for (const [k, text, style] of choices) {
+        const b = el("button", k === cur ? "on" : "", text);
+        b.type = "button";
+        b.setAttribute("role", "radio");
+        b.setAttribute("aria-checked", String(k === cur));
+        if (style) b.style.cssText = style;
+        b.onclick = () => { pick(k); renderSettings(); };
+        box.append(b);
+      }
+      return box;
+    };
+    const block = (find, ...kids) => { const d = el("div", "setblock"); d.dataset.find = find; d.append(...kids); return d; };
     const click = (id) => () => $(id).click();
-    const acc = $("account-btn");
-    if (!acc.hidden) section("Account", [row(acc.querySelector(".acc-label").textContent, acc.querySelector(".acc-sub").textContent, { go: click("account-btn") })]);
-    const starredN = counts().starred, likedN = Music.likedCount();
-    section("Favourites", [
-      row("Starred posts", "Posts you starred, kept even after their feed drops them", { value: String(starredN), go: () => selectView("starred") }),
-      row("Read later", "Posts you saved to read later", { value: String(counts().later), go: () => selectView("later") }),
-      row("Liked songs", "Songs you liked in Music", { value: String(likedN), go: () => { Music.openTab("liked"); selectView("music"); } })
-    ]);
-    section("Appearance", [
-      row("Theme", "Follow the system, or always light or dark", { value: settingValue("theme-btn"), go: click("theme-btn") }),
-      row("Previews", "Show the start of each post's text under its title", { toggle: onOff(settingValue("previews-btn")), go: click("previews-btn") }),
-      row("Hide YouTube Shorts", "Keep short vertical videos out of the timeline", { toggle: onOff(settingValue("shorts-btn")), go: click("shorts-btn") })
-    ]);
-    section("Reading", [
-      row("Article text", "Text size and font of open posts", { value: textLabel(), go: textMenu }),
-      row("Today", "A digest of the last 24 hours: up to 3 posts from each feed", { go: () => selectView("today") }),
-      row("Mark read while scrolling", "A post you scroll past counts as read", { toggle: onOff(settingValue("scrollread-btn")), go: click("scrollread-btn") }),
-      row("Hide read posts", "Read posts leave the timeline at the next refresh", { toggle: !!S.settings.unreadOnly, go: () => { S.settings.unreadOnly = !S.settings.unreadOnly; saveSettings(); renderList(true); } }),
-      groupNames().length ? row("Groups tab", "Choose which groups appear in the Groups tab", { value: tabGroups().length + " of " + groupNames().length, go: () => openGroupsDialog() }) : null
-    ]);
-    section("Alerts and feeds", [
-      row("Post alerts", "A notification when chosen feeds post", { value: alertsLabel(), go: alertsMenu }),
-      row("Feed health", "Feeds that fail to load, or haven't posted in months", { value: healthLabel(), go: healthMenu }),
-      smartList().length ? row("Saved searches", "Search, then “Save this search” to add one", { value: String(smartList().length), go: () => { closeSettings(); openDrawer(); } }) : null
-    ]);
-    section("Filtering", [
-      row("Muted words", "Hide posts containing these words, everywhere", { value: settingValue("muted-btn"), go: click("muted-btn") }),
-      row("Blocked accounts", "Their reposts and quotes are hidden", { value: settingValue("blocked-btn"), go: click("blocked-btn") })
-    ]);
-    section("YouTube & podcasts", [
-      row("YouTube API key", "Reads YouTube channels and video lengths (needed for Podcasts)", { value: settingValue("ytkey-btn"), go: click("ytkey-btn") }),
-      row("YouTube fallback", "Your own Invidious server, for videos that won't play and audio-only podcasts", { value: settingValue("invidious-btn"), go: click("invidious-btn") }),
-      row("Skip silence in podcasts", "Quiet parts play at 3× speed (episodes played as audio, with YouTube fallback)", { toggle: !!S.settings.skipSilence, go: () => { S.settings.skipSilence = !S.settings.skipSilence; saveSettings(); } }),
-      row("Sleep timer", "Pause the podcast or music after a while", { value: sleepLabel(), go: sleepMenu })
-    ]);
-    section("X (Twitter)", [
-      row("X session", "Read X accounts signed in with your own X cookies (a spare account), before Nitter", { value: settingValue("xsession-btn"), go: click("xsession-btn") }),
-      row("Use Nitter", "Read X accounts (and find new ones) through Nitter servers when the X session can't. Off: X session and Discord only", { toggle: nitterOn(), go: () => {
-        if (nitterOn()) S.settings.nitterOff = true; else delete S.settings.nitterOff;
-        saveSettings();
-        toast(nitterOn() ? "Nitter is on" : xSessionOn() ? "Nitter is off: X accounts are read with your X session only" : "Nitter is off: set up an X session to keep reading X accounts");
-      } }),
-      row("X backup (Discord)", "When Nitter fails, take X posts from the Discord channel ReadyBot posts them into", { value: settingValue("discord-btn"), go: click("discord-btn") }),
-      discordSet() ? row("Use Discord backup", "Take X posts from the Discord channel when the other sources fail (its setup is kept while off)", { toggle: !S.settings.discordOff, go: () => {
-        if (S.settings.discordOff) delete S.settings.discordOff; else S.settings.discordOff = true;
-        saveSettings(); applyDiscord();
-        toast(S.settings.discordOff ? "Discord backup paused" : "Discord backup on");
-      } }) : null
-    ]);
-    section("Reddit", [
-      row("Reddit Client ID", "Read subreddits through Reddit's API (your own app) instead of RSS", { value: settingValue("reddit-btn"), go: click("reddit-btn") })
-    ]);
-    section("Music", [
-      row("Songs from Telegram", "Send or forward songs to your own Telegram bot: they're added to your music", { value: Music.telegramLabel(), go: () => Music.telegram() }),
-      row("Music downloader bot", "The Telegram bot that finds songs by name: ⤓ on a song opens it with the name typed in", { value: Music.dlBotLabel(), go: () => Music.dlBot() })
-    ]);
-    section("Your feeds", [
-      row("Import feeds", "Add feeds from an OPML file", { go: click("import-btn") }),
-      row("Export feeds", "Save all your feeds as an OPML file", { go: click("export-btn") })
-    ]);
-    const app = window.ReaderApp;
-    if (app) section("App", [
-      app.checkUpdate
-        ? row("App update", "Build " + Upd.mine() + (Upd.latest > Upd.mine() ? " · build " + Upd.latest + " is ready" : Upd.checked ? " · up to date" : ""),
-            { value: Upd.busy ? "…" : Upd.latest > Upd.mine() ? "Update" : "Check", go: () => Upd.latest > Upd.mine() ? Upd.install() : Upd.check(true) })
-        : row("App update", "This version can't update itself: download BT-Feeder.apk once more from the Releases page", { go: () => window.open("https://github.com/BtheHero/reader/releases/tag/app-latest", "_blank") })
-    ]);
-    const about = el("p", "setabout", "BT Feeder · following " + S.feeds.length + " feed" + (S.feeds.length === 1 ? "" : "s"));
-    body.append(about);
-    body.parentNode.scrollTop = top;
+    const good = (v) => v && !/^(Off|None|Not set)$/i.test(v);
+    const h = feedHealth(), toCheck = h.failing.length + h.quiet.length;
+    const app = window.ReaderApp, updReady = !!(app && app.checkUpdate && Upd.latest > Upd.mine());
+
+    const pages = {
+      reading() {
+        const size = S.settings.textSize || 100, i = SIZES.indexOf(size), sans = S.settings.readFont === "sans";
+        const sample = el("p", "setsample", "For most readers nothing will look different. Feeds keep working, and old apps keep reading them.");
+        sample.style.fontSize = (17 * size / 100) + "px";
+        sample.style.fontFamily = sans ? "var(--sans)" : "var(--serif)";
+        const minus = el("button", "setround", "A−"), plus = el("button", "setround big", "A+");
+        minus.type = plus.type = "button";
+        minus.setAttribute("aria-label", "Smaller text"); plus.setAttribute("aria-label", "Larger text");
+        minus.disabled = i <= 0; plus.disabled = i >= SIZES.length - 1;
+        const setSize = (n) => { S.settings.textSize = n; saveSettings(); applyReading(); renderSettings(); };
+        minus.onclick = () => setSize(SIZES[Math.max(0, i - 1)]);
+        plus.onclick = () => setSize(SIZES[Math.min(SIZES.length - 1, i + 1)]);
+        const steps = el("span", "setsteps");
+        const bars = el("span", "setbars");
+        bars.setAttribute("aria-hidden", "true");
+        SIZES.forEach((_, k) => bars.append(el("i", k <= i ? "on" : "")));
+        steps.append(bars, el("span", null, sizeName(size)));
+        const sizer = el("div", "setsizer");
+        sizer.append(minus, steps, plus);
+        section("Article text", [block("article text size font serif sans", sample, sizer,
+          seg("Font", [["serif", "Serif", "font-family: var(--serif)"], ["sans", "Sans-serif", "font-family: var(--sans)"]], sans ? "sans" : "serif",
+            (k) => { S.settings.readFont = k; saveSettings(); applyReading(); }))]);
+        section("Timeline", [
+          row("Hide read posts", "Read posts leave the timeline at the next refresh", { toggle: !!S.settings.unreadOnly, go: () => { S.settings.unreadOnly = !S.settings.unreadOnly; saveSettings(); renderList(true); } }),
+          row("Mark read while scrolling", "A post you scroll past counts as read", { toggle: onOff(settingValue("scrollread-btn")), go: click("scrollread-btn") }),
+          row("Show text previews", "The start of each post's text under its title", { toggle: onOff(settingValue("previews-btn")), go: click("previews-btn") })
+        ]);
+        section("", [
+          row("Today digest", "The last 24 hours: up to 3 posts from each feed", { go: () => selectView("today") }),
+          groupNames().length ? row("Groups tab", "Which groups appear in the Groups tab", { value: tabGroups().length + " of " + groupNames().length, go: () => openGroupsDialog() }) : null
+        ]);
+      },
+      health() {
+        const tiles = el("div", "settiles");
+        for (const [n, label, cls] of [[S.feeds.length - toCheck, "Working", "s-ok"], [h.failing.length, "Not loading", "s-bad"], [h.quiet.length, "Quiet 2+ months", "s-warn"]]) {
+          const t = el("div", "settile " + cls);
+          t.append(el("b", null, String(n)), el("span", null, label));
+          tiles.append(t);
+        }
+        out.append(block("feed health working failing quiet", tiles));
+        const feedRow = (f, why, cls, action, act) => {
+          const r = el("div", "setfeed");
+          r.dataset.find = f.title + " " + why;
+          const name = el("button", "settext");
+          name.type = "button";
+          name.append(el("b", null, f.title), el("span", cls, why));
+          name.onclick = () => setTimeout(() => openFeedDialog(f), 0);
+          const b = el("button", "btn small", action);
+          b.type = "button";
+          b.onclick = act;
+          r.append(name, b);
+          return r;
+        };
+        const unfollow = async (list) => {
+          const r = await ask({ title: list.length === 1 ? "Unfollow " + list[0].title + "?" : "Unfollow " + list.length + " feeds?", text: "Their saved posts go too (starred ones included).", ok: "Unfollow", danger: true });
+          if (r.action !== "ok") return;
+          for (const f of list) await removeFeed(f.id);
+          toast(list.length === 1 ? "Unfollowed " + list[0].title : "Unfollowed " + list.length + " feeds");
+          renderSettings();
+        };
+        const rows = [
+          ...h.failing.map(f => feedRow(f, f.error || "Not loading", "s-bad", "Retry", async (e) => {
+            e.target.disabled = true; e.target.textContent = "Retrying…";
+            await refresh([f], { quiet: true });
+            renderSettings();
+            toast(f.error ? f.title + " still isn't loading" : f.title + " is loading again");
+          })),
+          ...h.quiet.map(f => feedRow(f, h.latest[f.id] ? "Last post " + new Date(h.latest[f.id]).toLocaleDateString(undefined, { dateStyle: "medium" }) : "No posts yet", "s-warn", "Unfollow", () => unfollow([f])))
+        ];
+        const all = [...h.failing, ...h.quiet];
+        if (all.length > 1) rows.push(row("Unfollow all " + all.length, "Every feed listed here", { danger: true, go: () => unfollow(all) }));
+        section("Needs a look", rows.length ? rows : [el("p", "setnote", "Every feed is loading and has posted in the last 2 months.")]);
+        const alertRows = [];
+        const groupRow = (label, fs) => {
+          const on = fs.length && fs.every(f => f.notify), some = fs.filter(f => f.notify).length;
+          return row(label, on ? "All " + fs.length + " feeds" : some ? some + " of " + fs.length + " feeds" : "Off", { toggle: on, go: async () => {
+            const turnOn = !on;
+            if (turnOn && !(await Alerts.ask())) return;
+            fs.forEach(f => { if (turnOn) f.notify = true; else delete f.notify; });
+            saveFeeds(); Alerts.sync(); renderFeeds(); renderSettings();
+          } });
+        };
+        groupNames().forEach(g => alertRows.push(groupRow(g, groupFeeds(g))));
+        const loose = S.feeds.filter(f => !f.group);
+        if (loose.length) alertRows.push(groupRow(groupNames().length ? "Not in a group" : "Every feed", loose));
+        alertRows.push(row("Choose feeds one by one", "", { value: alertsLabel(), go: alertsMenu }));
+        section("Post alerts", alertRows, window.ReaderApp ? "A notification when these feeds post, checked about every 15 minutes, even with the app closed." : "A notification when these feeds post, while BT Feeder is open (a background tab counts).");
+      },
+      filtering() {
+        const list = words(S.settings.mutedWords);
+        const saveWords = (ws) => {
+          if (ws.length) S.settings.mutedWords = ws.join(", "); else delete S.settings.mutedWords;
+          saveSettings(); applyMuted(); renderCounts(); renderList(true); renderSettings();
+        };
+        const form = el("form", "setadd");
+        const inp = el("input");
+        inp.type = "text"; inp.placeholder = "Add a word or phrase"; inp.setAttribute("aria-label", "Add a muted word");
+        const add = el("button", "btn primary", "Mute");
+        add.type = "submit";
+        form.append(inp, add);
+        form.onsubmit = (e) => { e.preventDefault(); const nw = words(inp.value).filter(w => !list.includes(w)); if (nw.length) saveWords(list.concat(nw)); };
+        const chips = el("div", "setchips");
+        for (const w of list) {
+          const c = el("span", "setchip", w);
+          const x = el("button", null, "×");
+          x.type = "button";
+          x.setAttribute("aria-label", "Unmute " + w);
+          x.onclick = () => saveWords(list.filter(y => y !== w));
+          c.append(x);
+          chips.append(c);
+        }
+        section("Muted words", [block("muted words mute " + list.join(" "), form, list.length ? chips : el("p", "setnote", "Nothing muted yet."))], "Posts containing any of these are hidden from every feed.");
+        const blocked = S.settings.xBlocked || [];
+        const brows = blocked.map(hd => {
+          const r = el("div", "setfeed");
+          r.dataset.find = "blocked @" + hd;
+          const t = el("span", "settext");
+          t.append(el("b", null, "@" + hd));
+          const b = el("button", "btn small", "Unblock");
+          b.type = "button";
+          b.onclick = () => {
+            const keep = (S.settings.xBlocked || []).filter(x => x !== hd);
+            if (keep.length) S.settings.xBlocked = keep; else delete S.settings.xBlocked;
+            saveSettings(); applyBlocked(); renderCounts(); renderList(true); renderSettings();
+          };
+          r.append(t, b);
+          return r;
+        });
+        section("Blocked accounts", brows.length ? brows : [el("p", "setnote", "No one is blocked. Block an X account from its card.")], brows.length ? "Their posts, reposts and quotes are hidden." : "");
+        const filtered = S.feeds.filter(hasFilters);
+        section("", [
+          row("Hide YouTube Shorts", "Keep short vertical videos out of the timeline", { toggle: onOff(settingValue("shorts-btn")), go: click("shorts-btn") }),
+          row("Filters on single feeds", "Feeds with their own words to hide or show", { value: filtered.length ? String(filtered.length) : "None", go: () => {
+            if (!filtered.length) { toast("No feed has its own filters. Set them in a feed's Edit dialog."); return; }
+            menu("Filters on single feeds", "Tap a feed to change its filters.", filtered.map(f => ({ label: f.title, fn: () => setTimeout(() => openFeedDialog(f), 0) })));
+          } })
+        ]);
+      },
+      sources() {
+        const xs = settingValue("xsession-btn"), ds = discordSet();
+        const steps = [
+          ["X session", xSessionOn() ? "Your own X cookies (a spare account)" : "Not set up", xSessionOn(), row("X session", xSessionOn() ? "Signed in with your own X cookies" : "Read X accounts signed in with a spare X account", { value: xs, good: xSessionOn(), go: click("xsession-btn") })],
+          ["Nitter", "", nitterOn(), row("Nitter", "When the X session can't, through Nitter servers", { toggle: nitterOn(), go: () => {
+            if (nitterOn()) S.settings.nitterOff = true; else delete S.settings.nitterOff;
+            saveSettings();
+            toast(nitterOn() ? "Nitter is on" : xSessionOn() ? "Nitter is off: X accounts are read with your X session only" : "Nitter is off: set up an X session to keep reading X accounts");
+          } })],
+          ["Discord backup", "", ds && !S.settings.discordOff, ds
+            ? row("Discord backup", "X posts from the Discord channel ReadyBot posts them into (setup kept while off)", { toggle: !S.settings.discordOff, go: () => {
+                if (S.settings.discordOff) delete S.settings.discordOff; else S.settings.discordOff = true;
+                saveSettings(); applyDiscord();
+                toast(S.settings.discordOff ? "Discord backup paused" : "Discord backup on");
+              } })
+            : row("Discord backup", "When the others fail, take X posts from a Discord channel", { value: "Set up", go: click("discord-btn") })]
+        ];
+        const chain = steps.map(([, , live, r], k) => {
+          const n = el("span", "setnum" + (live ? " on" : ""), String(k + 1));
+          n.setAttribute("aria-hidden", "true");
+          r.prepend(n);
+          return r;
+        });
+        if (ds) chain.push(row("Discord channel", "Change the Discord bot or channel", { value: settingValue("discord-btn"), go: click("discord-btn") }));
+        section("X accounts", chain, "Tried in this order. The lit steps are on.");
+        section("YouTube", [
+          row("YouTube API key", "Reads channels and video lengths (needed for Podcasts)", { value: settingValue("ytkey-btn"), good: good(settingValue("ytkey-btn")), go: click("ytkey-btn") }),
+          row("YouTube fallback", "Your own Invidious server, for videos that won't play and audio-only podcasts", { value: settingValue("invidious-btn"), good: good(settingValue("invidious-btn")), go: click("invidious-btn") })
+        ]);
+        section("Reddit", [
+          row("Reddit Client ID", "Read subreddits through Reddit's API (your own app) instead of RSS", { value: settingValue("reddit-btn"), good: good(settingValue("reddit-btn")), go: click("reddit-btn") })
+        ]);
+        section("Telegram", [
+          row("Songs from Telegram", "Songs sent or forwarded to your own bot are added to your music", { value: Music.telegramLabel(), good: good(Music.telegramLabel()), go: () => Music.telegram() }),
+          row("Music downloader bot", "The bot that finds songs by name: ⤓ on a song opens it", { value: Music.dlBotLabel(), good: good(Music.dlBotLabel()), go: () => Music.dlBot() })
+        ]);
+      },
+      media() {
+        const cur = Sleep.end ? "end" : Sleep.until ? "on" : "off";
+        const grid = el("div", "setgrid");
+        grid.setAttribute("role", "group");
+        grid.setAttribute("aria-label", "Sleep timer");
+        for (const [k, label] of [["off", "Off"], [5, "5 min"], [15, "15 min"], [30, "30 min"], [45, "45 min"], [60, "60 min"], [90, "90 min"], ["end", "End"]]) {
+          const b = el("button", (k === "off" && cur === "off") || (k === "end" && cur === "end") ? "on" : "", label);
+          b.type = "button";
+          b.onclick = () => { if (k === "off") { setSleep(0); toast("Sleep timer off"); } else setSleep(k); renderSettings(); };
+          grid.append(b);
+        }
+        const head = el("div", "sethead");
+        head.append(el("span", null, "Pause what's playing after a while, or at the end of the episode or song"), el("b", cur === "off" ? "" : "s-good", sleepLabel()));
+        section("Sleep timer", [block("sleep timer", head, grid)]);
+        section("Podcasts", [
+          row("Skip silence", "Quiet parts play at 3× speed (episodes played as audio, with the YouTube fallback)", { toggle: !!S.settings.skipSilence, go: () => { S.settings.skipSilence = !S.settings.skipSilence; saveSettings(); } }),
+          row("YouTube key & fallback", "Needed for episode lengths and audio-only playback", { value: "Sources", go: () => openSetPage("sources") })
+        ]);
+        section("Music", [
+          row("Liked songs", "Songs you liked in Music", { value: String(Music.likedCount()), go: () => { Music.openTab("liked"); selectView("music"); } }),
+          row("Songs from Telegram", "Songs sent to your bot are added to your music", { value: Music.telegramLabel(), good: good(Music.telegramLabel()), go: () => Music.telegram() }),
+          row("Music downloader bot", "Finds songs by name from ⤓ on a song", { value: Music.dlBotLabel(), good: good(Music.dlBotLabel()), go: () => Music.dlBot() })
+        ]);
+      },
+      library() {
+        const c = counts();
+        const tiles = el("div", "setlib");
+        for (const [label, n, d, go] of [
+          ["Starred", c.starred, "m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z", () => selectView("starred")],
+          ["Read later", c.later, "M7 3.5h10a1 1 0 0 1 1 1V20l-6-4-6 4V4.5a1 1 0 0 1 1-1z", () => selectView("later")],
+          ["Liked songs", Music.likedCount(), "M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM20 16a3 3 0 1 1-3-3 3 3 0 0 1 3 3z", () => { Music.openTab("liked"); selectView("music"); }],
+          ["Saved searches", smartList().length, "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM20 20l-4.2-4.2", () => { closeSettings(); openDrawer(); }]
+        ]) {
+          const b = el("button", "setlibtile");
+          b.type = "button";
+          const ic = el("span", "setic");
+          ic.append(svg(d));
+          const line = el("span", "setlibline");
+          line.append(el("span", null, label), el("b", null, String(n)));
+          b.append(ic, line);
+          b.dataset.find = label;
+          b.onclick = go;
+          tiles.append(b);
+        }
+        out.append(tiles);
+        const nG = groupNames().length;
+        section("Your feeds", [
+          row("Import feeds", "Add feeds from an OPML file", { go: click("import-btn") }),
+          row("Export feeds", "Save all your feeds as an OPML file", { go: click("export-btn") })
+        ], "Following " + S.feeds.length + " feed" + (S.feeds.length === 1 ? "" : "s") + (nG ? " in " + nG + " group" + (nG === 1 ? "" : "s") : "") + ".");
+        const acc = $("account-btn");
+        section("Where it's kept", [
+          !acc.hidden ? row(acc.querySelector(".acc-label").textContent, acc.querySelector(".acc-sub").textContent || "Account, sign out, delete account", { go: click("account-btn") }) : null
+        ], !acc.hidden
+          ? "Everything is saved on this device. Signed in, your feeds, groups, filters, settings, starred and read posts stay the same on every device."
+          : "Everything is saved in this browser, on this device only.");
+      },
+      app() {
+        if (!app) {
+          section("BT Feeder", [], "You're using the website. It's always the latest version: there's nothing to update.");
+        } else if (!app.checkUpdate) {
+          section("App update", [row("App update", "This version can't update itself: download BT-Feeder.apk once more from the Releases page", { go: () => window.open("https://github.com/BtheHero/reader/releases/tag/app-latest", "_blank") })]);
+        } else {
+          const card = el("div", "setupd");
+          const head = el("div", "setupdhead");
+          const ic = el("span", "setic big");
+          ic.append(svg("M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8M6 18h.01"));
+          const t = el("span", "settext");
+          t.append(el("b", null, "BT Feeder for Android"), el("span", null, "Build " + Upd.mine() + (Upd.checked && !updReady ? " · up to date" : "")));
+          head.append(ic, t);
+          card.append(head);
+          if (updReady) {
+            const n = el("div", "setready");
+            n.append(el("b", null, "Build " + Upd.latest + " is ready"), el("span", null, "The app closes to install it. Open it again when it's done."));
+            card.append(n);
+          }
+          const b = el("button", "btn" + (updReady && !Upd.busy ? " primary" : ""), Upd.busy ? "Downloading…" : updReady ? "Update now" : "Check for an update");
+          b.type = "button";
+          b.disabled = Upd.busy;
+          b.onclick = () => { if (updReady) Upd.install(); else Upd.check(true); renderSettings(); };
+          card.append(b, el("p", "setnote", "Checks for a new build when the app opens, at most every 6 hours. The feed reader itself is the live site, so it's always up to date."));
+          out.append(block("app update build version", card));
+          section("Built in", [
+            block("ad blocking", (() => { const r = el("div", "setfeed"); const s = el("span", "settext"); s.append(el("b", null, "Ad blocking"), el("span", null, "Ad and tracking servers are blocked in posts and players")); r.append(s, el("span", "setval s-good", "On")); return r; })()),
+            block("background playback", (() => { const r = el("div", "setfeed"); const s = el("span", "settext"); s.append(el("b", null, "Background playback"), el("span", null, "Podcasts and music keep playing with the screen off")); r.append(s, el("span", "setval s-good", "On")); return r; })())
+          ]);
+        }
+        section("", [
+          row("Releases page", "", { go: () => window.open("https://github.com/BtheHero/reader/releases/tag/app-latest", "_blank") }),
+          row("Source code", "", { go: () => window.open("https://github.com/BtheHero/reader", "_blank") })
+        ]);
+      }
+    };
+
+    const badges = {
+      health: toCheck ? [toCheck + " to check", "s-warn"] : null,
+      sources: (() => { const n = [xSessionOn(), nitterOn(), discordSet() && !S.settings.discordOff].filter(Boolean).length; return [n + " on", "s-ok"]; })(),
+      app: updReady ? ["Update", "s-accent"] : null
+    };
+    const subs = {
+      reading: "Article text, timeline, Today digest",
+      health: "Post alerts, feeds that fail or go quiet",
+      filtering: "Muted words, blocked accounts, Shorts",
+      sources: "X, YouTube, Reddit, Telegram",
+      media: "Sleep timer, skip silence, music bots",
+      library: "Starred, read later, import / export",
+      app: app ? (updReady ? "Build " + Upd.latest + " is ready" : "Updates, ad blocking") : "Version and source code"
+    };
+
+    $("settings-title").textContent = setPage ? SET_PAGES.find(p => p[0] === setPage)[1] : "Settings";
+    if (setPage) {
+      pages[setPage]();
+    } else {
+      const acc = $("account-btn");
+      if (!acc.hidden) {
+        const a = el("button", "setacc");
+        a.type = "button";
+        const av = el("span", "setic big");
+        av.append(svg("M12 12.3a3.8 3.8 0 1 0 0-7.6 3.8 3.8 0 0 0 0 7.6zM4.5 20c1-3.8 4-5.8 7.5-5.8s6.5 2 7.5 5.8"));
+        const t = el("span", "settext");
+        t.append(el("b", null, acc.querySelector(".acc-label").textContent), el("span", null, acc.querySelector(".acc-sub").textContent));
+        a.append(av, t, el("span", "chev", "›"));
+        a.onclick = click("account-btn");
+        body.append(a);
+      }
+      const q = el("input", "setq");
+      q.type = "search"; q.id = "set-q"; q.placeholder = "Search settings"; q.setAttribute("aria-label", "Search settings");
+      q.value = setQuery;
+      q.oninput = () => { setQuery = q.value; renderSettings(); };
+      body.append(q);
+      const query = setQuery.trim().toLowerCase();
+      if (query) {
+        // Build every page out of sight, then bring over the rows that match
+        const hidden = el("div");
+        out = hidden;
+        for (const [id] of SET_PAGES) pages[id]();
+        out = body;
+        const hits = [...hidden.querySelectorAll(".setrow, [data-find]")].filter(n => !n.parentNode.closest("[data-find]") && (n.dataset.find || n.textContent).toLowerCase().includes(query));
+        if (hits.length) section("Results", hits);
+        else body.append(el("p", "setabout", "No setting matches “" + setQuery.trim() + "”"));
+      } else {
+        section("Quick switches", [
+          block("theme light dark system", el("span", "setlabel", "Theme"), seg("Theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], S.settings.theme || "system",
+            (k) => { S.settings.theme = k; applyTheme(); saveSettings(); })),
+          row("Hide read posts", "", { toggle: !!S.settings.unreadOnly, go: () => { S.settings.unreadOnly = !S.settings.unreadOnly; saveSettings(); renderList(true); } }),
+          row("Mark read while scrolling", "", { toggle: onOff(settingValue("scrollread-btn")), go: click("scrollread-btn") }),
+          row("Show text previews", "", { toggle: onOff(settingValue("previews-btn")), go: click("previews-btn") })
+        ]);
+        const cats = SET_PAGES.map(([id, label, d]) => {
+          const b = el("button", "setrow setcat");
+          b.type = "button";
+          const ic = el("span", "setic c-" + id);
+          ic.append(svg(d));
+          const t = el("span", "settext");
+          t.append(el("b", null, label), el("span", null, subs[id]));
+          b.append(ic, t);
+          if (badges[id]) b.append(el("span", "setbadge " + badges[id][1], badges[id][0]));
+          b.append(el("span", "chev", "›"));
+          b.onclick = () => openSetPage(id);
+          return b;
+        });
+        section("", cats);
+      }
+      body.append(el("p", "setabout", "BT Feeder · following " + S.feeds.length + " feed" + (S.feeds.length === 1 ? "" : "s")));
+      if (typing) { const n = $("set-q"); n.focus(); n.setSelectionRange(caret, caret); }
+    }
+    scroller.scrollTop = top;
+  }
+  function openSetPage(id) {
+    setPage = id;
+    renderSettings();
+    $("setbody").parentNode.scrollTop = 0;
+    history.pushState({ settings: true, setpage: id }, "");
   }
   function openSettings() {
     closeDrawer();
+    setPage = ""; setQuery = "";
     renderSettings();
     document.body.classList.add("insettings");
     for (const b of document.querySelectorAll(".side .nav, .tabs [data-view]")) b.classList.remove("active");
@@ -4242,7 +4577,11 @@
   function closeSettings() { document.body.classList.remove("insettings"); $("settings-nav").classList.remove("active"); markActiveNav(); }
   $("settings-nav").onclick = openSettings;
   $("settings-top").onclick = openSettings;
-  $("settings-back").onclick = () => { if (history.state && history.state.settings) history.back(); else closeSettings(); };
+  $("settings-back").onclick = () => {
+    if (history.state && history.state.settings) history.back();
+    else if (setPage) { setPage = ""; renderSettings(); }
+    else closeSettings();
+  };
   // Redraw when a setting changes (its hidden control's label changes), or a settings dialog closes
   new MutationObserver(() => { if (document.body.classList.contains("insettings")) renderSettings(); }).observe($("sidefoot"), { subtree: true, childList: true, characterData: true });
   for (const d of ["ask-dialog", "blocked-dialog", "groups-dialog", "account-dialog", "a-menu"]) $(d) && $(d).addEventListener("close", () => { if (document.body.classList.contains("insettings")) setTimeout(renderSettings, 0); });
