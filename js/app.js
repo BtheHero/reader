@@ -4040,6 +4040,9 @@
       row("Skip silence in podcasts", "Quiet parts play at 3× speed (episodes played as audio, with YouTube fallback)", { toggle: !!S.settings.skipSilence, go: () => { S.settings.skipSilence = !S.settings.skipSilence; saveSettings(); } }),
       row("Sleep timer", "Pause the podcast or music after a while", { value: sleepLabel(), go: sleepMenu })
     ]);
+    section("X (Twitter)", [
+      row("X backup (Discord)", "When Nitter fails, take X posts from the Discord channel ReadyBot posts them into", { value: settingValue("discord-btn"), go: click("discord-btn") })
+    ]);
     section("Reddit", [
       row("Reddit Client ID", "Read subreddits through Reddit's API (your own app) instead of RSS", { value: settingValue("reddit-btn"), go: click("reddit-btn") })
     ]);
