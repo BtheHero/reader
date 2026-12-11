@@ -275,7 +275,13 @@
     } catch (e) { return toast("Didn't work: " + e.message); }
     if (!got || !got.ok) return toast("Didn't work: " + ((got && got.error) || "no answer"));
     const parsed = Parse.xTimeline(got.body, sample);
-    if (!parsed.items.length) return toast("X answered, but I couldn't find posts in it. Nothing saved.");
+    if (!parsed.items.length) {
+      // Show what X sent (its structure only), so it can be sent to whoever fixes BT Feeder
+      const shape = "X session check for @" + sample + "\n" + Parse.xTimelineShape(got.body);
+      const r3 = await ask({ title: "X answered, but no posts were found", text: "Nothing was saved. This is what X's answer looks like (its structure only, no posts or account details):\n\n" + shape, ok: "Copy details" });
+      if (r3.action === "ok") { try { await navigator.clipboard.writeText(shape); toast("Copied"); } catch (e) { toast("Couldn't copy: select the text instead"); } }
+      return;
+    }
     S.settings.xAuth = { token, ct0: (S.settings.xAuth && S.settings.xAuth.token === token && S.settings.xAuth.ct0) || ct0 };
     xPause = 0;
     saveSettings();

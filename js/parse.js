@@ -478,6 +478,37 @@ const Parse = (() => {
     };
   }
 
+  // What X's answer looks like, for when no posts could be read from it: its structure and counts only
+  // (no text from the posts), to help fix BT Feeder when X changes things
+  function xTimelineShape(data) {
+    const out = [];
+    const keys = (o) => o && typeof o === "object" ? Object.keys(o).slice(0, 25).join(",") : typeof o;
+    if (data && data.errors) out.push("errors: " + data.errors.map(e => (e.code || "") + " " + String(e.message || "").slice(0, 120)).join(" | "));
+    out.push("top: " + keys(data) + " · data: " + keys(data && data.data));
+    const u = data && data.data && data.data.user;
+    out.push("user: " + keys(u) + " · result: " + keys(u && u.result).slice(0, 300) + " · type: " + (u && u.result && u.result.__typename));
+    const instr = findKey(data && data.data, "instructions", 6);
+    if (!instr) { out.push("no instructions found"); return out.join("\n"); }
+    out.push("instructions: " + instr.map(i => i.type + (i.entries ? "(" + i.entries.length + ")" : "")).join(", "));
+    const entries = instr.flatMap(i => i.entries || (i.entry ? [i.entry] : []));
+    const kinds = {};
+    entries.forEach(e => { const k = String(e.entryId || "?").replace(/[-\d]+$/, ""); kinds[k] = (kinds[k] || 0) + 1; });
+    out.push("entries: " + Object.entries(kinds).map(([k, n]) => k + "×" + n).join(", "));
+    const e = entries.find(e => /^(tweet|profile-conversation|home-conversation)/.test(e.entryId || "")) || entries[0];
+    if (e) {
+      const c = e.content || {};
+      out.push("entry content: " + keys(c) + " · type: " + (c.__typename || c.entryType));
+      const ic = c.itemContent || (c.items && c.items[0] && c.items[0].item && c.items[0].item.itemContent);
+      out.push("itemContent: " + keys(ic) + " · type: " + (ic && (ic.__typename || ic.itemType)));
+      const r = ic && ic.tweet_results && ic.tweet_results.result;
+      out.push("tweet: " + keys(r).slice(0, 300) + " · type: " + (r && r.__typename));
+      const t = r && (r.tweet || r);
+      out.push("legacy: " + keys(t && t.legacy).slice(0, 300));
+      out.push("user: " + keys(t && t.core && t.core.user_results && t.core.user_results.result).slice(0, 200));
+    }
+    return out.join("\n");
+  }
+
   // The first value under this key, looking a few levels down
   function findKey(o, key, depth) {
     if (!o || typeof o !== "object" || depth < 0) return null;
@@ -858,5 +889,5 @@ const Parse = (() => {
     return { to, parent, poll };
   }
 
-  return { xName, discordPosts, xTimeline, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
+  return { xName, discordPosts, xTimeline, xTimelineShape, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
 })();
