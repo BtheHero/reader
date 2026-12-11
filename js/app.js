@@ -636,7 +636,7 @@
 
   // A manual refresh shows feeds as they come in and stops waiting after this long: feeds still loading land
   // quietly when they arrive (with the "N new posts" pill if you've scrolled down)
-  const REFRESH_WAIT = 4000;
+  const REFRESH_WAIT = 6000;
 
   // Minutes until these feeds can be refreshed by hand again (all of them refreshed fine within REFRESH_EVERY), or 0
   function refreshWait(feeds) {
