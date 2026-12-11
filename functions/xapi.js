@@ -131,8 +131,9 @@ async function gql(name, variables, s, fieldToggles) {
     if (res.status === 403) return { ok: false, status: 403, error: "X refused the request (" + xError(text, "the account may be locked: open x.com in that browser") + ")" };
     if (res.status === 429) return { ok: false, status: 429, error: "X's limit for this account is reached for now" + (reset ? "; it resets at " + new Date(+reset * 1000).toISOString().slice(11, 16) + " UTC" : "") };
     if (!res.ok) return { ok: false, status: res.status, error: "X answered " + res.status + " (" + xError(text, "no details") + ")" };
-    // An answer with errors and no data (a 200 from GraphQL can still be a failure)
-    if (/^\s*\{\s*"errors"/.test(text) && !/"data"\s*:\s*\{\s*"/.test(text)) return { ok: false, status: 502, error: "X: " + xError(text, "error") };
+    // A 200 from GraphQL can still be a failure: errors, and nothing to read
+    if (/"code"\s*:\s*326\b/.test(text)) return { ok: false, status: 403, error: "X has locked this X account: sign in at x.com in that browser to unlock it, then copy its cookies again" };
+    if (/"errors"\s*:/.test(text) && !/"instructions"\s*:|"rest_id"\s*:/.test(text)) return { ok: false, status: 502, error: "X: " + xError(text, "error") };
     return { ok: true, text };
   }
   return { ok: false, status: 502, error: "X kept refusing the request" };
