@@ -8,6 +8,7 @@
   const REDDIT_API = new URL("reddit", document.baseURI).href;
   const OG_API = new URL("og", document.baseURI).href;
   const DISCORD_API = new URL("discord", document.baseURI).href;
+  const XAPI = new URL("xapi", document.baseURI).href;
   const BATCH = 45;                 // feeds per call; matches MAX_URLS in the function
   const REFRESH_EVERY = 30;         // a feed / account can be refreshed by hand once this many minutes (failures don't count)
   const STALE_MIN = 30;             // opening the reader refreshes feeds older than this
@@ -177,6 +178,112 @@
     });
     return '<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>' + x(title) + '</title><link rel="alternate" href="https://www.reddit.com' + x(path.split("?")[0]) + '"/>' + entries.join("") + "</feed>";
   }
+
+  // ---------- X through your own X session (cookies from a browser signed in to X) ----------
+  // functions/xapi.js asks X the way x.com does. Posts come out shaped like Nitter's (Parse.xTimeline), keyed by
+  // their X post id, so they never duplicate posts from Nitter or Discord. The cookies stay on this device.
+  const xSessionOn = () => !!(S.settings.xAuth && S.settings.xAuth.token && S.settings.xAuth.ct0);
+  let xPause = 0, xPauseWhy = "";   // until then (X's limit reached, or the session refused), Nitter only
+
+  // Reads the accounts it can; hands each one read to done(feed, { ok, parsed }) and returns the rest
+  async function xSessionRead(list, done) {
+    if (Date.now() < xPause) return { left: list, issue: xPauseWhy };
+    let use = list;
+    const lim = S.xLimit;
+    if (lim && Date.now() < lim.reset) use = list.slice(0, Math.max(0, lim.remaining - 2));
+    const left = list.filter(f => !use.includes(f));
+    let issue = "";
+    for (let s = 0; s < use.length; s += 20) {
+      const chunk = use.slice(s, s + 20), answered = new Set();
+      try {
+        await xapiCall(S.settings.xAuth, chunk.map(f => ({ handle: f.x, id: f.xid || "" })), (r) => {
+          const f = chunk[r.i];
+          if (!f) return;
+          answered.add(f);
+          const parsed = r.ok ? Parse.xTimeline(r.body, f.x) : null;
+          if (parsed && parsed.items.length) {
+            if (r.id) f.xid = r.id;
+            return done(f, { ok: true, parsed });
+          }
+          left.push(f);
+          if (!r.ok) {
+            issue = r.error || "failed";
+            if (r.status === 401 || r.status === 403) { xPause = Date.now() + 30 * 60000; xPauseWhy = issue; }
+            if (r.status === 429) { xPause = (S.xLimit && S.xLimit.reset > Date.now() ? S.xLimit.reset : Date.now() + 15 * 60000); xPauseWhy = issue; }
+          } else issue = issue || "X's answer had no posts I could read";
+        });
+      } catch (e) { issue = e.message; }
+      chunk.filter(f => !answered.has(f)).forEach(f => left.push(f));
+      if (Date.now() < xPause) { left.push(...use.slice(s + 20)); break; }
+    }
+    return { left, issue };
+  }
+
+  // One call to functions/xapi.js; onUser gets each account's answer as it arrives
+  async function xapiCall(auth, users, onUser) {
+    let res;
+    try {
+      res = await fetch(XAPI, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auth: auth.token, ct0: auth.ct0, users }) });
+    } catch (e) { throw new Error(navigator.onLine === false ? "you're offline" : "couldn't reach the X reader"); }
+    if (res.status === 404) throw new Error("the X reader isn't available here (it runs on Cloudflare Pages)");
+    if (!/ndjson/.test(res.headers.get("Content-Type") || "")) { const d = await res.json().catch(() => null); throw new Error((d && d.error) || "the X reader answered " + res.status); }
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    const take = (line) => {
+      if (!line.trim()) return;
+      let r;
+      try { r = JSON.parse(line); } catch (e) { return; }
+      if (r.fatal) throw new Error(r.error);
+      if (r.done) {
+        if (r.ct0 && S.settings.xAuth) { S.settings.xAuth = { ...S.settings.xAuth, ct0: r.ct0 }; saveSettings(); }
+        if (r.limit) S.xLimit = r.limit;
+        return;
+      }
+      onUser(r);
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) buf += value;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, nl); buf = buf.slice(nl + 1); take(line); }
+      if (done) { take(buf); break; }
+    }
+  }
+
+  function applyXSession() { $("xsession-btn").textContent = "X session: " + (xSessionOn() ? "On" : "Off"); }
+  $("xsession-btn").onclick = async () => {
+    const cur = S.settings.xAuth || {};
+    const r1 = await ask({ title: "Read X with your X session",
+      text: "BT Feeder reads X accounts the way x.com does, signed in with your X cookies. Nitter (and Discord) are kept as backups.\n\n" +
+        "Use a spare X account: X doesn't allow this, and could lock the account. The cookies are a full sign-in, so they stay on this device only.\n\n" +
+        "On a computer, sign in at x.com with that account, press F12 → Application (Firefox: Storage) → Cookies → https://x.com, and copy the value of auth_token:",
+      input: cur.token || "", placeholder: "auth_token", ok: "Next", extra: xSessionOn() ? "Turn off" : "" });
+    if (r1.action === "cancel") return;
+    if (r1.action === "extra") { delete S.settings.xAuth; saveSettings(); applyXSession(); return toast("X session removed: back to Nitter"); }
+    const token = r1.value.replace(/^auth_token=/, "").trim();
+    if (!token) return;
+    const r2 = await ask({ title: "Read X with your X session", text: "Now the value of ct0 (same list of cookies):", input: cur.ct0 || "", placeholder: "ct0", ok: "Save" });
+    if (r2.action !== "ok") return;
+    const ct0 = r2.value.replace(/^ct0=/, "").trim();
+    if (!ct0) return;
+    const sample = (S.feeds.find(f => f.x) || {}).x || "X";
+    toast("Checking with X…");
+    let got = null;
+    const auth = { token, ct0 };
+    try {
+      await xapiCall(auth, [{ handle: sample, id: "" }], (r) => { got = r; });
+    } catch (e) { return toast("Didn't work: " + e.message); }
+    if (!got || !got.ok) return toast("Didn't work: " + ((got && got.error) || "no answer"));
+    const parsed = Parse.xTimeline(got.body, sample);
+    if (!parsed.items.length) return toast("X answered, but I couldn't find posts in it. Nothing saved.");
+    S.settings.xAuth = { token, ct0: (S.settings.xAuth && S.settings.xAuth.token === token && S.settings.xAuth.ct0) || ct0 };
+    xPause = 0;
+    saveSettings();
+    applyXSession();
+    const xs = S.feeds.filter(f => f.x);
+    toast("Works: read " + parsed.items.length + " posts from @" + sample + "." + (xs.length ? " Refreshing X accounts…" : ""));
+    if (xs.length) { xs.forEach(f => { f.lastFetch = 0; }); refresh(xs); }
+  };
 
   // ---------- X backup: a Discord channel that ReadyBot (or a similar bot) posts X posts into ----------
   // When no Nitter server can read an X account, its posts are taken from there, through your own Discord bot
@@ -575,14 +682,12 @@
       if (!moved && again.length) { await new Promise(r => setTimeout(r, 3000)); await fetchBatch(again, take(again)); }
       if (!moved) failed++;
     };
-    const all = (async () => {
-      await fetchBatch(feeds.map(f => f.url), (i, r) => {
-        const f = feeds[i];
+    const handle = (f, r) => {
         waiting--;
         if (!late) loading(feeds.length - waiting, feeds.length, quiet);
         if (waiting && waiting <= stragglers && !settleTimer) settleTimer = setTimeout(() => settle("late"), 1000);
         f.lastFetch = Date.now();
-        const parsed = r.ok ? Parse.parseFeed(r.body, r.finalUrl || f.url) : null;
+        const parsed = r.parsed || (r.ok ? Parse.parseFeed(r.body, r.finalUrl || f.url) : null);
         if (!parsed) {
           f.error = r.ok ? "This address no longer returns a feed" : YT_FEED.test(f.url) && !S.settings.ytKey ? YT_HELP : Parse.isReddit(f.url) && !S.settings.redditId ? (r.error || "Failed") + ". If Reddit has stopped its RSS feeds, add a Reddit Client ID in Settings." : r.error;
           if (f.x) retries.push(retryX(f).catch(() => { failed++; })); else failed++;
@@ -590,7 +695,17 @@
         }
         apply(f, parsed);
         live();
-      });
+    };
+    // X accounts: through your own X session first when it's set up; the ones it couldn't read go to Nitter
+    const viaX = xSessionOn() ? feeds.filter(f => f.x) : [];
+    const others = feeds.filter(f => !viaX.includes(f));
+    const nitter = (list) => list.length ? fetchBatch(list.map(f => f.url), (i, r) => handle(list[i], r)) : null;
+    let xIssue = "";
+    const all = (async () => {
+      await Promise.all([
+        nitter(others),
+        viaX.length ? xSessionRead(viaX, handle).then(({ left, issue }) => { xIssue = issue; return nitter(left); }) : null
+      ]);
       await Promise.all(retries);
       // X accounts no Nitter server could read: their posts from the Discord channel, when that's set up
       const down = feeds.filter(f => f.x && f.error);
@@ -615,7 +730,8 @@
       const counted = [...S.newKeys];
       const added = visibleNew(counted);
       const failNote = (failed ? " · " + failed + " feed" + (failed === 1 ? "" : "s") + " failed" : "") +
-        (fromDiscord ? " · " + fromDiscord + " X account" + (fromDiscord === 1 ? "" : "s") + " from Discord" : "");
+        (fromDiscord ? " · " + fromDiscord + " X account" + (fromDiscord === 1 ? "" : "s") + " from Discord" : "") +
+        (xIssue && !quiet ? " · X session: " + xIssue : "");
       const lateNote = late ? " · " + Math.max(1, waiting) + " still loading" : "";
       // Every feed in view is now refreshed: say when the next refresh is possible
       const nextIn = !quiet && !late && view ? refreshWait(view) : 0;
@@ -4041,6 +4157,7 @@
       row("Sleep timer", "Pause the podcast or music after a while", { value: sleepLabel(), go: sleepMenu })
     ]);
     section("X (Twitter)", [
+      row("X session", "Read X accounts signed in with your own X cookies (a spare account), before Nitter", { value: settingValue("xsession-btn"), go: click("xsession-btn") }),
       row("X backup (Discord)", "When Nitter fails, take X posts from the Discord channel ReadyBot posts them into", { value: settingValue("discord-btn"), go: click("discord-btn") })
     ]);
     section("Reddit", [
@@ -4775,7 +4892,7 @@
     async setSettings(s) {
       S.settings = s;
       await saveSettings();
-      applyTheme(); applyShorts(); applyScrollRead(); applyPreviews(); applyInvidious(); applyYtKey(); applyBlocked(); applyMuted(); applyReddit(); applyDiscord(); applyReading();
+      applyTheme(); applyShorts(); applyScrollRead(); applyPreviews(); applyInvidious(); applyYtKey(); applyBlocked(); applyMuted(); applyReddit(); applyDiscord(); applyXSession(); applyReading();
       renderFeeds();
       renderCounts();
       renderList(true);
@@ -4861,6 +4978,7 @@
     applyMuted();
     applyReddit();
     applyDiscord();
+    applyXSession();
     applyInvidious();
     applyYtKey();
     applyReading();

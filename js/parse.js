@@ -418,12 +418,143 @@ const Parse = (() => {
       // play those with X's official embedded-post player, and drop the label from the text
       const vid = /<a[^>]*>\s*(?:<br>\s*)?(Video|Gif)\s*(?:<br>\s*)?(<img[^>]*>)\s*<\/a>/i.exec(it.html || "");
       if (vid || /(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)/.test(it.html || "")) {
-        it.video = { kind: "x", id: m[2] };
+        // (Read with an X session, the post comes with the video file itself)
+        const file = it.video && it.video.kind === "file" && /^https:\/\/video\.twimg\.com\//.test(it.video.url) ? it.video.url : "";
+        it.video = { kind: "x", id: m[2], ...(file ? { src: file, gif: /\/tweet_video\//.test(file) } : {}) };
         if (vid) it.html = it.html.replace(vid[0], "");
         if (!it.image) { const t = /src="([^"]+)"/.exec(vid ? vid[2] : it.html); if (t) it.image = t[1]; }
       }
     }
     return parsed;
+  }
+
+  // ---- X posts read with the person's own X session (functions/xapi.js) ----
+
+  // An account's timeline as x.com's own request returns it -> { title, siteUrl, icon, items } shaped like a Nitter
+  // feed (the same text, quote, poll and video markup), so xify and everything after it treat both the same way.
+  function xTimeline(data, handle) {
+    const instr = findKey(data && data.data, "instructions", 6) || [];
+    const results = [];
+    for (const ins of instr) {
+      if (ins.type === "TimelinePinEntry") continue;
+      for (const e of ins.entries || (ins.entry ? [ins.entry] : [])) {
+        if (/^(promoted|who-to-follow|cursor)/.test(e.entryId || "")) continue;
+        const c = e.content || {};
+        const list = c.itemContent ? [c.itemContent] : (c.items || []).map(x => x.item && x.item.itemContent).filter(Boolean);
+        for (const ic of list) if (!ic.promotedMetadata && ic.tweet_results) results.push(ic.tweet_results.result);
+      }
+    }
+    let profile = null;
+    const items = [];
+    for (const raw of results) {
+      const t = unwrapTweet(raw);
+      if (!t || !t.legacy) continue;
+      const me = xUserOf(t);
+      if (me && me.handle.toLowerCase() === handle.toLowerCase() && !profile) profile = me;
+      const rt = unwrapTweet(t.legacy.retweeted_status_result && t.legacy.retweeted_status_result.result);
+      const post = rt && rt.legacy ? rt : t;
+      const who = xUserOf(post) || me || { handle, name: handle };
+      const body = tweetHtml(post);
+      const reply = post.legacy.in_reply_to_status_id_str && post.legacy.in_reply_to_screen_name;
+      const text = plain(body.text);
+      const id = post.rest_id || post.legacy.id_str;
+      if (!id) continue;
+      items.push({
+        id: "x:" + id,
+        title: (rt ? "RT @" + who.handle + ": " : reply ? "R to @" + reply + ": " : "") + (text || (body.html ? "(picture)" : "(post)")),
+        link: "https://x.com/" + who.handle + "/status/" + id,
+        date: Date.parse(post.legacy.created_at) || (Number(BigInt(id) >> 22n) + X_EPOCH),
+        author: "@" + who.handle,
+        html: body.html,
+        image: body.image,
+        video: body.video ? { kind: "file", url: body.video, type: "video/mp4", audio: false } : null
+      });
+    }
+    return {
+      title: profile ? profile.name : "",
+      siteUrl: "https://x.com/" + handle,
+      icon: profile && profile.icon ? profile.icon : "",
+      items
+    };
+  }
+
+  // The first value under this key, looking a few levels down
+  function findKey(o, key, depth) {
+    if (!o || typeof o !== "object" || depth < 0) return null;
+    if (Array.isArray(o[key])) return o[key];
+    for (const v of Object.values(o)) { const r = findKey(v, key, depth - 1); if (r) return r; }
+    return null;
+  }
+
+  function unwrapTweet(r) {
+    if (!r) return null;
+    if (r.__typename === "TweetWithVisibilityResults" && r.tweet) return r.tweet;
+    if (r.__typename && !/^Tweet$/.test(r.__typename) && !r.legacy) return null;
+    return r;
+  }
+
+  function xUserOf(t) {
+    const u = t && t.core && t.core.user_results && t.core.user_results.result;
+    if (!u) return null;
+    const handle = (u.core && u.core.screen_name) || (u.legacy && u.legacy.screen_name);
+    if (!handle) return null;
+    const pic = (u.avatar && u.avatar.image_url) || (u.legacy && u.legacy.profile_image_url_https) || "";
+    return { handle, name: (u.core && u.core.name) || (u.legacy && u.legacy.name) || handle, icon: pic.replace(/_normal(\.\w+)$/, "_400x400$1") };
+  }
+
+  // A post's text with its links, pictures, video, poll and quoted post, in Nitter's markup
+  function tweetHtml(t, inner) {
+    const L = t.legacy;
+    const note = t.note_tweet && t.note_tweet.note_tweet_results && t.note_tweet.note_tweet_results.result;
+    let raw = note && note.text ? note.text : L.full_text || "";
+    if (!note && Array.isArray(L.display_text_range)) raw = Array.from(raw).slice(L.display_text_range[0], L.display_text_range[1]).join("");
+    const urls = (note && note.entity_set && note.entity_set.urls) || (L.entities && L.entities.urls) || [];
+    const media = (L.extended_entities && L.extended_entities.media) || (L.entities && L.entities.media) || [];
+    let s = escapeHtml(decodeEntities(raw.replace(/</g, "&lt;")));
+    for (const u of urls) if (u.url) s = s.split(u.url).join('<a href="' + escapeHtml(u.expanded_url || u.url) + '">' + escapeHtml(u.display_url || u.expanded_url || u.url) + "</a>");
+    for (const m of media) if (m.url) s = s.split(m.url).join("");
+    s = s.replace(/https:\/\/t\.co\/\w+/g, (u) => '<a href="' + u + '">' + u + "</a>");
+    s = s.replace(/(^|[^\w/">])@([A-Za-z0-9_]{1,15})\b/g, '$1<a href="https://x.com/$2">@$2</a>');
+    s = s.replace(/(^|[^\w/&">])#(\w{1,100})/gu, '$1<a href="https://x.com/hashtag/$2">#$2</a>');
+    s = s.trim().replace(/\n/g, "<br>");
+    const text = s;
+    let html = s ? "<p>" + s + "</p>" : "", image = "", video = "";
+    for (const m of media) {
+      const thumb = m.media_url_https || "";
+      if (m.type === "photo") { html += '<img src="' + escapeHtml(thumb) + '">'; if (!image) image = thumb; }
+      else if (m.type === "video" || m.type === "animated_gif") {
+        const best = ((m.video_info && m.video_info.variants) || []).filter(v => v.content_type === "video/mp4").sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+        html += '<a href="https://x.com/i/status/' + (t.rest_id || L.id_str) + '"><br>' + (m.type === "video" ? "Video" : "Gif") + '<br><img src="' + escapeHtml(thumb) + '"></a>';
+        if (!video && best) video = best.url;
+        if (!image) image = thumb;
+      }
+    }
+    html += pollHtml(t.card);
+    if (!inner) {
+      const q = unwrapTweet(t.quoted_status_result && t.quoted_status_result.result);
+      if (q && q.legacy) {
+        const qu = xUserOf(q) || { handle: "i", name: "" };
+        const qb = tweetHtml(q, true);
+        html += "<hr/><blockquote><b>" + escapeHtml(qu.name) + " (@" + qu.handle + ")</b>" + qb.html +
+          "<footer>https://x.com/" + qu.handle + "/status/" + (q.rest_id || q.legacy.id_str) + "</footer></blockquote>";
+      }
+    }
+    return { html, text, image, video };
+  }
+
+  // An X poll in Nitter's markup: <hr/><b>Poll</b><p>40% — Yes<br>…<i>1,234 votes • Final results</i></p>
+  function pollHtml(card) {
+    const c = card && card.legacy;
+    if (!c || !/^poll\dchoice/.test(c.name || "")) return "";
+    const v = {};
+    for (const b of c.binding_values || []) v[b.key] = b.value && (b.value.string_value != null ? b.value.string_value : b.value.boolean_value);
+    const opts = [];
+    for (let i = 1; i <= 4; i++) if (v["choice" + i + "_label"] != null) opts.push({ label: v["choice" + i + "_label"], n: +(v["choice" + i + "_count"] || 0) });
+    if (!opts.length) return "";
+    const total = opts.reduce((a, o) => a + o.n, 0);
+    const lines = opts.map(o => (total ? Math.round(o.n / total * 100) : 0) + "% — " + escapeHtml(o.label));
+    const status = v.counts_are_final === true || v.counts_are_final === "true" ? "Final results" : "Ongoing";
+    return "<hr/><b>Poll</b><p>" + lines.join("<br>") + "<br><i>" + total.toLocaleString("en-US") + " votes • " + status + "</i></p>";
   }
 
   // ---- X posts relayed to a Discord channel (ReadyBot or a similar bot), the backup when Nitter fails ----
@@ -727,5 +858,5 @@ const Parse = (() => {
     return { to, parent, poll };
   }
 
-  return { xName, discordPosts, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
+  return { xName, discordPosts, xTimeline, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
 })();

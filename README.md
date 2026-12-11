@@ -273,6 +273,23 @@ The **Music** tab plays songs from a folder on your device.
   posts point at t.co / x.com rather than the Nitter server.
 - Nitter servers come and go; if X accounts stop loading, check d420.net and update `NITTER_ALLOWED`.
 
+### X through your own X session (optional)
+
+"X session" in Settings (X section) reads X accounts the way x.com itself does, signed in with the cookies of an X
+account (`auth_token` and `ct0`, from a computer's browser: F12 → Application / Storage → Cookies → x.com).
+
+- **Use a spare account.** X doesn't allow automated reading and can lock the account. The cookies are a full sign-in:
+  they're kept on this device only (never synced with the BT Feeder account) and sent only to `functions/xapi.js`.
+- **Order:** X session first; accounts it can't read go to the Nitter servers, then to the Discord backup.
+- **Same posts, no duplicates:** `Parse.xTimeline` turns X's answer into Nitter's markup (text, pictures, quotes, polls,
+  reposts, replies), keyed by X post id. Videos and GIFs come with their file, so they play without Nitter.
+- **Limits:** X allows an account a few dozen timeline reads per 15 minutes. BT Feeder reads what fits and sends
+  the rest to Nitter; when the limit is reached or X refuses the cookies, it pauses the session for a while.
+  X may also hand out a new `ct0`: it's saved automatically.
+- **When X changes things:** `functions/xapi.js` reads the ids of x.com's internal requests (and the features they
+  need) from x.com's own script, kept six hours, with the last known ones as a fallback. If refreshes say
+  "X session: …", that message says what X answered.
+
 ### X backup through Discord (optional)
 
 When no Nitter server can read an X account, BT Feeder can take that account's posts from a Discord channel that
