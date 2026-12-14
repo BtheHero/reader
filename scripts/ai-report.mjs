@@ -128,15 +128,22 @@ Answer as JSON: {"title": string, "summary": string, "points": [{"text": string,
   let lastError;
   for (const model of MODELS) {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0.3 }
-        }),
-        signal: AbortSignal.timeout(90000)
-      });
+      let res;
+      try {
+        res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.3 }
+          }),
+          signal: AbortSignal.timeout(180000)
+        });
+      } catch (e) {   // timed out or network trouble: try again, then the next model
+        lastError = new Error(`${model}: ${e.name === "TimeoutError" ? "no answer in 3 minutes" : e.message}`);
+        console.error(lastError.message);
+        continue;
+      }
       if (res.ok) {
         const data = await res.json();
         const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
@@ -163,6 +170,7 @@ function toHtml(topic, report, articles) {
   const ar = topic.lang === "ar";
   const links = (nums) => [...new Set(nums || [])]
     .map(n => articles[n - 1]).filter(Boolean)
+    .filter((a, i, all) => all.findIndex(b => b.source === a.source) === i)   // each source once
     .map(a => `<a href="${esc(a.link)}">${esc(a.source || "source")}</a>`).join(ar ? "، " : ", ");
   const body = (report.summary ? `<p>${esc(report.summary)}</p>` : "") +
     "<ul>" + report.points.map(p => {
