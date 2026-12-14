@@ -46,9 +46,10 @@ const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1
 const DRY = args.includes("--dry-run");
 const want = opt("--topic") || process.env.TOPIC || "";
 const schedule = process.env.SCHEDULE || "";
-const run = want && want !== "all" ? TOPICS.filter(t => t.file === want)
+const run = args.includes("--feeds-only") ? []   // only rewrite the feeds (e.g. after changing SITE_URL)
+  : want && want !== "all" ? TOPICS.filter(t => t.file === want)
   : schedule ? TOPICS.filter(t => t.cron === schedule) : TOPICS;
-if (!run.length) { console.error(`No topic for "${want || schedule}". Topics: ${TOPICS.map(t => t.file).join(", ")}`); process.exit(1); }
+if (!run.length && !args.includes("--feeds-only")) { console.error(`No topic for "${want || schedule}". Topics: ${TOPICS.map(t => t.file).join(", ")}`); process.exit(1); }
 
 const state = await readFile(STATE, "utf8").then(JSON.parse).catch(() => ({ reports: [], seen: [] }));
 const seen = new Set(state.seen);

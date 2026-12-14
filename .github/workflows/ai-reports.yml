@@ -40,7 +40,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          SITE_URL: ${{ vars.SITE_URL }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://reader-359.pages.dev' }}
           SCHEDULE: ${{ github.event.schedule }}
           TOPIC: ${{ inputs.topic }}
         run: node scripts/ai-report.mjs

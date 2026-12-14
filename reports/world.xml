@@ -2,9 +2,10 @@
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
 <channel>
 <title>World news</title>
-<link>https://news.google.com/</link>
+<link>https://reader-359.pages.dev/reports/world.xml</link>
 <description>World news: a short AI-written report each day</description>
 <language>en</language>
+<image><url>https://reader-359.pages.dev/icons/icon-192.png</url><title>World news</title><link>https://reader-359.pages.dev</link></image>
 <item>
 <title>Global News Briefing</title>
 <link>https://www.bbc.co.uk/news/articles/cm930evq1nv1o?at_medium=RSS&amp;at_campaign=rss</link>
