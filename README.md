@@ -199,15 +199,23 @@ The Firebase SDK (11.10.0) loads from www.gstatic.com only once someone signs in
 
 ## AI reports
 
-Short AI-written news reports, posted to the timeline like any feed. Three times a day
-(`.github/workflows/ai-reports.yml`, 08:00 / 14:00 / 21:00 Morocco time) a GitHub Action searches Google News for each
-topic in `scripts/ai-report.mjs` (now: Real Madrid), sends the new headlines to Google's Gemini (free tier), and
-commits a 3–5 point report with source links to `reports/feed.xml`. A run with fewer than 3 new articles adds nothing.
+Short AI-written news reports, each topic its own account in the timeline. A GitHub Action
+(`.github/workflows/ai-reports.yml`) runs once a day per topic, gets the topic's news from Google News, sends the
+headlines not used before to Google's Gemini (free tier), and commits a 3–5 point report with source links:
+
+| Topic | Time (Morocco) | Feed |
+| --- | --- | --- |
+| World news | 08:00 | `reports/world.xml` |
+| Real Madrid | 14:00 | `reports/real-madrid.xml` |
+| أخبار المغرب (Arabic, right to left) | 18:00 | `reports/morocco.xml` |
+
+A run with fewer than 3 new articles adds nothing. Topics, searches and times are `TOPICS` in
+`scripts/ai-report.mjs`; a topic's `cron` must match a schedule line in the workflow (UTC).
 
 Setup: get a free key at aistudio.google.com, add it as the repository secret `GEMINI_API_KEY` (Settings → Secrets
-and variables → Actions), run **Actions → AI reports → Run workflow** once, then follow
-`https://<your site>/reports/feed.xml` in BT Feeder. Optional repository variables: `SITE_URL` (gives the feed the
-app's icon) and `GEMINI_MODEL` (default `gemini-flash-latest`). Edit `TOPICS` in the script to change topics.
+and variables → Actions), run **Actions → AI reports → Run workflow** (topic: all) once, then follow
+`https://<your site>/reports/world.xml` (and the others) in BT Feeder. Optional repository variables: `SITE_URL`
+(gives the feeds the app's icon) and `GEMINI_MODEL` (default `gemini-flash-latest`).
 
 ## Reddit
 

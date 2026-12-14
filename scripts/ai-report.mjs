@@ -1,79 +1,91 @@
-// AI news reports for BT Feeder. Run by .github/workflows/ai-reports.yml a few times a day.
+// AI news reports for BT Feeder. Run by .github/workflows/ai-reports.yml, each topic at its own time.
 //
-// For each topic: search Google News (its RSS search, no key needed) for articles since the last report,
-// have Google's Gemini (free tier) write a short report from them, and add it to reports/feed.xml.
-// Follow https://<your site>/reports/feed.xml in BT Feeder and each report shows up as a post.
+// For a topic: get its news from Google News (RSS, no key needed), keep the articles not used before, have Google's
+// Gemini (free tier) write a short report from them, and add it to the topic's feed, reports/<file>.xml.
+// Follow https://<your site>/reports/<file>.xml in BT Feeder and each report shows up as a post.
 //
-// Needs the GEMINI_API_KEY secret (free key from aistudio.google.com). Optional: GEMINI_MODEL, SITE_URL.
-// Test without Gemini or Google News: node scripts/ai-report.mjs --news <file.xml> --dry-run
+// Which topics run: --topic <file> (or TOPIC), else the topic whose cron matches SCHEDULE (the workflow passes
+// the schedule line that started it), else all of them.
+// Needs GEMINI_API_KEY (free key from aistudio.google.com). Optional: GEMINI_MODEL, SITE_URL.
+// Test without Gemini or Google News: node scripts/ai-report.mjs --topic world --news <file.xml> --dry-run
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 
-// What to report on. query uses Google News search syntax; when:1d keeps it to the last day.
+const EN = { hl: "en-US", gl: "US", ceid: "US:en" };
+const AR_MA = { hl: "ar", gl: "MA", ceid: "MA:ar" };
+
+// cron is UTC and must match a schedule line in the workflow. Morocco is UTC+1 (UTC+0 during Ramadan).
 const TOPICS = [
-  { name: "Real Madrid", query: '"Real Madrid" when:1d' }
+  { file: "world", name: "World news", cron: "0 7 * * *",                   // 08:00 Morocco
+    news: "https://news.google.com/rss/headlines/section/topic/WORLD?" + new URLSearchParams(EN),
+    brief: "the most important world news of the last day" },
+  { file: "real-madrid", name: "Real Madrid", cron: "0 13 * * *",           // 14:00 Morocco
+    news: search('"Real Madrid" when:1d', EN),
+    brief: "Real Madrid news (football and basketball) of the last day" },
+  { file: "morocco", name: "أخبار المغرب", cron: "0 17 * * *", lang: "ar",   // 18:00 Morocco
+    news: search("المغرب when:1d", AR_MA),
+    brief: "the most important news about Morocco of the last day" }
 ];
 
-const LANG = { hl: "en-US", gl: "US", ceid: "US:en" };   // Google News edition
 const MODELS = [process.env.GEMINI_MODEL || "gemini-flash-latest", "gemini-flash-lite-latest"];
-const MAX_ARTICLES = 25;     // headlines sent to the model per report
-const MIN_NEW = 3;           // fewer new articles than this since the last report: skip this run
-const KEEP_REPORTS = 60;
-const KEEP_SEEN = 1500;
+const MAX_ARTICLES = 30;     // headlines sent to the model per report
+const MIN_NEW = 3;           // fewer new articles than this: no report this time
+const KEEP_REPORTS = 30;     // per topic
+const KEEP_SEEN = 3000;
 const DIR = new URL("../reports/", import.meta.url);
 const STATE = new URL("reports.json", DIR);
-const FEED = new URL("feed.xml", DIR);
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const DRY = args.includes("--dry-run");
+const want = opt("--topic") || process.env.TOPIC || "";
+const schedule = process.env.SCHEDULE || "";
+const run = want && want !== "all" ? TOPICS.filter(t => t.file === want)
+  : schedule ? TOPICS.filter(t => t.cron === schedule) : TOPICS;
+if (!run.length) { console.error(`No topic for "${want || schedule}". Topics: ${TOPICS.map(t => t.file).join(", ")}`); process.exit(1); }
 
 const state = await readFile(STATE, "utf8").then(JSON.parse).catch(() => ({ reports: [], seen: [] }));
 const seen = new Set(state.seen);
-let added = 0;
 
-for (const topic of TOPICS) {
+for (const topic of run) {
   try {
-    const xml = opt("--news") ? await readFile(opt("--news"), "utf8") : await getNews(topic.query);
-    const last = state.reports.find(r => r.topic === topic.name);
-    const since = last ? Date.parse(last.date) : Date.now() - 24 * 3600e3;
+    const xml = opt("--news") ? await readFile(opt("--news"), "utf8") : await getNews(topic.news);
+    const last = state.reports.find(r => r.topic === topic.file);
+    const since = last ? Date.parse(last.date) - 3600e3 : Date.now() - 26 * 3600e3;
     const fresh = parseNews(xml)
-      .filter(a => !seen.has(a.link) && !seen.has(a.title) && (!a.date || a.date > since - 3600e3))
+      .filter(a => !seen.has(a.link) && !seen.has(a.title) && (!a.date || a.date > since))
       .sort((a, b) => b.date - a.date)
       .slice(0, MAX_ARTICLES);
-    if (fresh.length < MIN_NEW) { console.log(`${topic.name}: ${fresh.length} new articles, skipping`); continue; }
+    if (fresh.length < MIN_NEW) { console.log(`${topic.file}: ${fresh.length} new articles, no report`); continue; }
 
     const report = DRY ? fakeReport(fresh) : await writeReport(topic, fresh);
     for (const a of fresh) { seen.add(a.link); seen.add(a.title); }
-    if (!report || report.skip || !report.points?.length) { console.log(`${topic.name}: nothing worth reporting`); continue; }
+    if (!report || report.skip || !report.points?.length) { console.log(`${topic.file}: nothing worth reporting`); continue; }
 
     const date = new Date().toISOString();
-    state.reports.unshift({
-      id: `${slug(topic.name)}-${date}`, topic: topic.name, date,
-      title: report.title || `${topic.name}: latest`,
-      link: fresh[(report.points[0].sources || [1])[0] - 1]?.link || fresh[0].link,
-      html: toHtml(report, fresh)
-    });
-    added++;
-    console.log(`${topic.name}: "${report.title}" from ${fresh.length} articles`);
+    const first = fresh[(report.points[0].sources || [1])[0] - 1] || fresh[0];
+    state.reports.unshift({ id: `${topic.file}-${date}`, topic: topic.file, date,
+      title: report.title || topic.name, link: first.link, html: toHtml(topic, report, fresh) });
+    console.log(`${topic.file}: "${report.title}" from ${fresh.length} articles`);
   } catch (e) {
-    console.error(`${topic.name}: ${e.message}`);
+    console.error(`${topic.file}: ${e.message}`);
     process.exitCode = 1;
   }
 }
 
-state.reports = state.reports.slice(0, KEEP_REPORTS);
+state.reports = TOPICS.flatMap(t => state.reports.filter(r => r.topic === t.file).slice(0, KEEP_REPORTS))
+  .sort((a, b) => b.date.localeCompare(a.date));
 state.seen = [...seen].slice(-KEEP_SEEN);
-if (DRY) { console.log(feedXml(state.reports)); process.exit(); }
+if (DRY) { for (const t of run) console.log(feedXml(t)); process.exit(); }
 await mkdir(DIR, { recursive: true });
 await writeFile(STATE, JSON.stringify(state, null, 1) + "\n");
-await writeFile(FEED, feedXml(state.reports));
-console.log(`${added} report(s) added, ${state.reports.length} in the feed`);
+for (const t of TOPICS) await writeFile(new URL(t.file + ".xml", DIR), feedXml(t));
 
 // --- Google News ---
 
-async function getNews(query) {
-  const url = "https://news.google.com/rss/search?" + new URLSearchParams({ q: query, ...LANG });
+function search(q, edition) { return "https://news.google.com/rss/search?" + new URLSearchParams({ q, ...edition }); }
+
+async function getNews(url) {
   const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; BTFeederReports/1.0)" }, signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error("Google News answered " + res.status);
   return res.text();
@@ -98,18 +110,18 @@ async function writeReport(topic, articles) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set");
   const list = articles.map((a, i) => `[${i + 1}] ${a.title} (${a.source}, ${new Date(a.date).toUTCString()})`).join("\n");
-  const prompt = `You write a short, focused news update about ${topic.name} for a fan's news feed.
+  const prompt = `Write a short, focused news briefing: ${topic.brief}.
 Use ONLY these headlines (newest first). Do not add facts that aren't in them.
 
 ${list}
 
 Rules:
-- 3 to 5 points, the most important news first. Each point is one sentence of at most 25 words.
+- 3 to 5 points, the most important news first. Each point is one plain sentence of at most 25 words.
 - Merge headlines about the same story into one point; list every headline it used in "sources".
-- Skip clickbait, opinion pieces, and stories that don't say anything new.
-- Say "reportedly" for transfer rumours and anything not confirmed.
-- "title": the main story in at most 10 words. "summary": one sentence on the big picture.
-- If nothing here is real news, answer {"skip": true}.
+- Skip clickbait, opinion pieces, minor or repeated stories, and anything that says nothing new.
+- Mark rumours and unconfirmed claims as such ("reportedly").
+- "title": the main story, at most 10 words. "summary": one sentence on the big picture.
+${topic.lang === "ar" ? "- Write the title, summary and points in Modern Standard Arabic.\n" : ""}- If nothing here is real news, answer {"skip": true}.
 
 Answer as JSON: {"title": string, "summary": string, "points": [{"text": string, "sources": [number]}]}`;
 
@@ -147,34 +159,38 @@ function fakeReport(articles) {
 
 // --- Output ---
 
-function toHtml(report, articles) {
+function toHtml(topic, report, articles) {
+  const ar = topic.lang === "ar";
   const links = (nums) => [...new Set(nums || [])]
     .map(n => articles[n - 1]).filter(Boolean)
-    .map(a => `<a href="${esc(a.link)}">${esc(a.source || "source")}</a>`).join(", ");
-  return (report.summary ? `<p>${esc(report.summary)}</p>` : "") +
+    .map(a => `<a href="${esc(a.link)}">${esc(a.source || "source")}</a>`).join(ar ? "، " : ", ");
+  const body = (report.summary ? `<p>${esc(report.summary)}</p>` : "") +
     "<ul>" + report.points.map(p => {
       const l = links(p.sources);
       return `<li>${esc(p.text)}${l ? ` <small>(${l})</small>` : ""}</li>`;
     }).join("") + "</ul>" +
-    "<p><small>Written by AI from Google News headlines. Check the sources for details.</small></p>";
+    `<p><small>${ar ? "كتبه الذكاء الاصطناعي من عناوين أخبار Google. راجع المصادر للتفاصيل."
+      : "Written by AI from Google News headlines. Check the sources for details."}</small></p>`;
+  return ar ? `<div dir="rtl" lang="ar">${body}</div>` : body;
 }
 
-function feedXml(reports) {
+function feedXml(topic) {
   const site = (process.env.SITE_URL || "").replace(/\/$/, "");
+  const self = site ? `${site}/reports/${topic.file}.xml` : "https://news.google.com/";
   const cdata = (s) => "<![CDATA[" + s.replace(/]]>/g, "]]]]><![CDATA[>") + "]]>";
+  const items = state.reports.filter(r => r.topic === topic.file);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
 <channel>
-<title>AI Reports</title>
-<link>${esc(site ? site + "/reports/feed.xml" : "https://news.google.com/")}</link>
-<description>Short AI-written news reports: ${esc(TOPICS.map(t => t.name).join(", "))}</description>
-<language>${LANG.hl.split("-")[0]}</language>
-${site ? `<image><url>${esc(site)}/icons/icon-192.png</url><title>AI Reports</title><link>${esc(site)}</link></image>\n` : ""}${reports.map(r => `<item>
+<title>${esc(topic.name)}</title>
+<link>${esc(self)}</link>
+<description>${esc(topic.name)}: a short AI-written report each day</description>
+<language>${topic.lang || "en"}</language>
+${site ? `<image><url>${esc(site)}/icons/icon-192.png</url><title>${esc(topic.name)}</title><link>${esc(site)}</link></image>\n` : ""}${items.map(r => `<item>
 <title>${esc(r.title)}</title>
 <link>${esc(r.link)}</link>
 <guid isPermaLink="false">${esc(r.id)}</guid>
 <pubDate>${new Date(r.date).toUTCString()}</pubDate>
-<category>${esc(r.topic)}</category>
 <content:encoded>${cdata(r.html)}</content:encoded>
 </item>`).join("\n")}
 </channel>
@@ -194,5 +210,3 @@ function decode(s) {
     return Number.isFinite(n) ? String.fromCodePoint(n) : m;
   });
 }
-
-function slug(s) { return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); }

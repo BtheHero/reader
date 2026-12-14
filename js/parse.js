@@ -744,7 +744,7 @@ const Parse = (() => {
   const DROP = new Set(["script", "style", "iframe", "frame", "frameset", "object", "embed", "applet", "form", "input", "button",
     "textarea", "select", "option", "link", "meta", "base", "noscript", "template", "svg", "math", "dialog"]);
   const URL_ATTRS = new Set(["href", "src", "poster", "cite"]);
-  const KEEP_ATTRS = new Set(["href", "src", "srcset", "alt", "title", "width", "height", "colspan", "rowspan", "poster", "controls", "cite", "datetime", "start", "type"]);
+  const KEEP_ATTRS = new Set(["href", "src", "srcset", "alt", "title", "width", "height", "colspan", "rowspan", "poster", "controls", "cite", "datetime", "start", "type", "dir", "lang"]);
 
   function sanitize(html, base) {
     // Inline styles are dropped anyway; removing them before parsing keeps the page's CSP from reporting them
