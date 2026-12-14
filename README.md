@@ -197,6 +197,18 @@ The Firebase SDK (11.10.0) loads from www.gstatic.com only once someone signs in
 - Video and audio files attached to ordinary feeds (podcasts, video blogs) play in the built-in player, with the same
   resume and timestamp features.
 
+## AI reports
+
+Short AI-written news reports, posted to the timeline like any feed. Three times a day
+(`.github/workflows/ai-reports.yml`, 08:00 / 14:00 / 21:00 Morocco time) a GitHub Action searches Google News for each
+topic in `scripts/ai-report.mjs` (now: Real Madrid), sends the new headlines to Google's Gemini (free tier), and
+commits a 3–5 point report with source links to `reports/feed.xml`. A run with fewer than 3 new articles adds nothing.
+
+Setup: get a free key at aistudio.google.com, add it as the repository secret `GEMINI_API_KEY` (Settings → Secrets
+and variables → Actions), run **Actions → AI reports → Run workflow** once, then follow
+`https://<your site>/reports/feed.xml` in BT Feeder. Optional repository variables: `SITE_URL` (gives the feed the
+app's icon) and `GEMINI_MODEL` (default `gemini-flash-latest`). Edit `TOPICS` in the script to change topics.
+
 ## Reddit
 
 - Paste any Reddit address (a subreddit, a sorted listing like `/top/?t=week`, a user, a post) or just `r/name` /
