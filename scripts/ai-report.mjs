@@ -17,7 +17,13 @@ const AR_MA = { hl: "ar", gl: "MA", ceid: "MA:ar" };
 // cron is UTC and must match a schedule line in the workflow. Morocco is UTC+1 (UTC+0 during Ramadan).
 const TOPICS = [
   { file: "world", name: "World news", cron: "0 7 * * *",                   // 08:00 Morocco
-    news: "https://news.google.com/rss/headlines/section/topic/WORLD?" + new URLSearchParams(EN),
+    news: [   // several outlets, so one refusing doesn't stop the report
+      "https://feeds.bbci.co.uk/news/world/rss.xml",
+      "https://www.aljazeera.com/xml/rss/all.xml",
+      "https://www.theguardian.com/world/rss",
+      "https://feeds.npr.org/1004/rss.xml",
+      "https://news.google.com/rss/headlines/section/topic/WORLD?" + new URLSearchParams(EN)
+    ],
     brief: "the most important world news of the last day" },
   { file: "real-madrid", name: "Real Madrid", cron: "0 13 * * *",           // 14:00 Morocco
     news: search('"Real Madrid" when:1d', EN),
@@ -49,10 +55,10 @@ const seen = new Set(state.seen);
 
 for (const topic of run) {
   try {
-    const xml = opt("--news") ? await readFile(opt("--news"), "utf8") : await getNews(topic.news);
+    const xmls = opt("--news") ? [await readFile(opt("--news"), "utf8")] : await getAllNews([].concat(topic.news));
     const last = state.reports.find(r => r.topic === topic.file);
     const since = last ? Date.parse(last.date) - 3600e3 : Date.now() - 26 * 3600e3;
-    const fresh = parseNews(xml)
+    const fresh = xmls.flatMap(parseNews)
       .filter(a => !seen.has(a.link) && !seen.has(a.title) && (!a.date || a.date > since))
       .sort((a, b) => b.date - a.date)
       .slice(0, MAX_ARTICLES);
@@ -85,19 +91,33 @@ for (const t of TOPICS) await writeFile(new URL(t.file + ".xml", DIR), feedXml(t
 
 function search(q, edition) { return "https://news.google.com/rss/search?" + new URLSearchParams({ q, ...edition }); }
 
-async function getNews(url) {
-  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; BTFeederReports/1.0)" }, signal: AbortSignal.timeout(20000) });
-  if (!res.ok) throw new Error("Google News answered " + res.status);
-  return res.text();
+// Every source at once; a source that fails twice is left out, and only all of them failing stops the report.
+async function getAllNews(urls) {
+  const got = await Promise.all(urls.map(async url => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; BTFeederReports/1.0)" }, signal: AbortSignal.timeout(20000) });
+        if (res.ok) return await res.text();
+        throw new Error("answered " + res.status);
+      } catch (e) {
+        if (attempt >= 1) { console.error(`  ${new URL(url).host}: ${e.name === "TimeoutError" ? "no answer" : e.message}`); return null; }
+        await new Promise(r => setTimeout(r, 30000));   // 429 / busy: wait, then once more
+      }
+    }
+  }));
+  if (!got.some(Boolean)) throw new Error("no news source answered");
+  return got.filter(Boolean);
 }
 
 function parseNews(xml) {
+  const channel = (xml.match(/<channel>[\s\S]*?<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1] || "";
+  const outlet = decode(channel).replace(/\s*[-|:].*$/, "").trim();   // "BBC News - World" -> "BBC News"
   const tag = (s, name) => {
     const m = s.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`));
     return m ? decode(m[1].replace(/^<!\[CDATA\[|\]\]>$/g, "")).trim() : "";
   };
   return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(([, it]) => {
-    const source = tag(it, "source");
+    const source = tag(it, "source") || outlet;
     let title = tag(it, "title");
     if (source && title.endsWith(" - " + source)) title = title.slice(0, -(source.length + 3));
     return { title, source, link: tag(it, "link"), date: Date.parse(tag(it, "pubDate")) || 0 };
