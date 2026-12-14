@@ -13,6 +13,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 
 const EN = { hl: "en-US", gl: "US", ceid: "US:en" };
 const AR_MA = { hl: "ar", gl: "MA", ceid: "MA:ar" };
+const OUTLETS = { "feeds.bbci.co.uk": "BBC", "www.aljazeera.com": "Al Jazeera", "feeds.npr.org": "NPR" };   // source names for feeds that are one outlet
 
 // cron is UTC and must match a schedule line in the workflow. Morocco is UTC+1 (UTC+0 during Ramadan).
 const TOPICS = [
@@ -20,7 +21,6 @@ const TOPICS = [
     news: [   // several outlets, so one refusing doesn't stop the report
       "https://feeds.bbci.co.uk/news/world/rss.xml",
       "https://www.aljazeera.com/xml/rss/all.xml",
-      "https://www.theguardian.com/world/rss",
       "https://feeds.npr.org/1004/rss.xml",
       "https://news.google.com/rss/headlines/section/topic/WORLD?" + new URLSearchParams(EN)
     ],
@@ -55,10 +55,10 @@ const seen = new Set(state.seen);
 
 for (const topic of run) {
   try {
-    const xmls = opt("--news") ? [await readFile(opt("--news"), "utf8")] : await getAllNews([].concat(topic.news));
+    const xmls = opt("--news") ? [[await readFile(opt("--news"), "utf8"), ""]] : await getAllNews([].concat(topic.news));
     const last = state.reports.find(r => r.topic === topic.file);
     const since = last ? Date.parse(last.date) - 3600e3 : Date.now() - 26 * 3600e3;
-    const fresh = xmls.flatMap(parseNews)
+    const fresh = xmls.flatMap(([xml, url]) => parseNews(xml, url))
       .filter(a => !seen.has(a.link) && !seen.has(a.title) && (!a.date || a.date > since))
       .sort((a, b) => b.date - a.date)
       .slice(0, MAX_ARTICLES);
@@ -97,7 +97,7 @@ async function getAllNews(urls) {
     for (let attempt = 0; ; attempt++) {
       try {
         const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; BTFeederReports/1.0)" }, signal: AbortSignal.timeout(20000) });
-        if (res.ok) return await res.text();
+        if (res.ok) return [await res.text(), url];
         throw new Error("answered " + res.status);
       } catch (e) {
         if (attempt >= 1) { console.error(`  ${new URL(url).host}: ${e.name === "TimeoutError" ? "no answer" : e.message}`); return null; }
@@ -109,9 +109,9 @@ async function getAllNews(urls) {
   return got.filter(Boolean);
 }
 
-function parseNews(xml) {
+function parseNews(xml, url) {
   const channel = (xml.match(/<channel>[\s\S]*?<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1] || "";
-  const outlet = decode(channel).replace(/\s*[-|:].*$/, "").trim();   // "BBC News - World" -> "BBC News"
+  const outlet = OUTLETS[url && new URL(url).host] || decode(channel).replace(/\s*[-–|:].*$/, "").trim();
   const tag = (s, name) => {
     const m = s.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`));
     return m ? decode(m[1].replace(/^<!\[CDATA\[|\]\]>$/g, "")).trim() : "";
@@ -140,7 +140,7 @@ Rules:
 - Merge headlines about the same story into one point; list every headline it used in "sources".
 - Skip clickbait, opinion pieces, minor or repeated stories, and anything that says nothing new.
 - Mark rumours and unconfirmed claims as such ("reportedly").
-- "title": the main story, at most 10 words. "summary": one sentence on the big picture.
+- "title": the main story itself as a headline, at most 10 words (never a generic label like "News briefing"). "summary": one sentence on the big picture.
 ${topic.lang === "ar" ? "- Write the title, summary and points in Modern Standard Arabic.\n" : ""}- If nothing here is real news, answer {"skip": true}.
 
 Answer as JSON: {"title": string, "summary": string, "points": [{"text": string, "sources": [number]}]}`;
@@ -197,8 +197,8 @@ function toHtml(topic, report, articles) {
       const l = links(p.sources);
       return `<li>${esc(p.text)}${l ? ` <small>(${l})</small>` : ""}</li>`;
     }).join("") + "</ul>" +
-    `<p><small>${ar ? "كتبه الذكاء الاصطناعي من عناوين أخبار Google. راجع المصادر للتفاصيل."
-      : "Written by AI from Google News headlines. Check the sources for details."}</small></p>`;
+    `<p><small>${ar ? "كتبه الذكاء الاصطناعي من عناوين الأخبار. راجع المصادر للتفاصيل."
+      : "Written by AI from news headlines. Check the sources for details."}</small></p>`;
   return ar ? `<div dir="rtl" lang="ar">${body}</div>` : body;
 }
 
