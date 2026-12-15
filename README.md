@@ -209,8 +209,9 @@ headlines not used before to Google's Gemini (free tier), and commits a 3–5 po
 | Real Madrid | 14:00 | `reports/real-madrid.xml` |
 | أخبار المغرب (Arabic, right to left) | 18:00 | `reports/morocco.xml` |
 
-A run with fewer than 3 new articles adds nothing. Topics, searches and times are `TOPICS` in
-`scripts/ai-report.mjs`; a topic's `cron` must match a schedule line in the workflow (UTC).
+The workflow runs every hour; each run writes only the reports whose time (Morocco time, Africa/Casablanca) has
+come and that have none yet today, so a run GitHub drops or delays is made up by the next one. A topic with fewer
+than 3 new articles waits for the next hour. Topics, searches and times are `TOPICS` in `scripts/ai-report.mjs`.
 
 Setup: get a free key at aistudio.google.com, add it as the repository secret `GEMINI_API_KEY` (Settings → Secrets
 and variables → Actions), run **Actions → AI reports → Run workflow** (topic: all) once, then follow

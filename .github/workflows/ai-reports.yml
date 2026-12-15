@@ -3,22 +3,22 @@
 #
 # Needs the repository secret GEMINI_API_KEY (free key from aistudio.google.com).
 # Optional repository variables: SITE_URL (your site's address, for the feeds' picture), GEMINI_MODEL.
-# Run it now: Actions -> AI reports -> Run workflow (choose a topic, or all).
+# Run it now: Actions -> AI reports -> Run workflow (due: what is due now; all: every topic; or one topic).
 name: AI reports
 
 on:
   schedule:
-    # UTC; each line must match a topic's cron in the script. Morocco is UTC+1 (UTC+0 during Ramadan).
-    - cron: "0 7 * * *"    # 08:00 world news
-    - cron: "0 13 * * *"   # 14:00 Real Madrid
-    - cron: "0 17 * * *"   # 18:00 Morocco (Arabic)
+    # Every hour from 06:17 to 22:17 UTC (not on the hour, when GitHub is busiest and drops scheduled runs).
+    # Each run writes only the reports that are due (scripts/ai-report.mjs, TOPICS: at), so a dropped run is made up
+    # by the next one.
+    - cron: "17 6-22 * * *"
   workflow_dispatch:
     inputs:
       topic:
         description: "Topic"
         type: choice
-        options: [all, world, real-madrid, morocco]
-        default: all
+        options: [due, all, world, real-madrid, morocco]
+        default: due
 
 permissions:
   contents: write
@@ -41,7 +41,6 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           SITE_URL: ${{ vars.SITE_URL || 'https://reader-359.pages.dev' }}
-          SCHEDULE: ${{ github.event.schedule }}
           TOPIC: ${{ inputs.topic }}
         run: node scripts/ai-report.mjs
 

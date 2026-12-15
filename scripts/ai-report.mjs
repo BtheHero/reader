@@ -1,11 +1,11 @@
-// AI news reports for BT Feeder. Run by .github/workflows/ai-reports.yml, each topic at its own time.
+// AI news reports for BT Feeder. Run every hour by .github/workflows/ai-reports.yml; each topic gets one report a day.
 //
 // For a topic: get its news from Google News (RSS, no key needed), keep the articles not used before, have Google's
 // Gemini (free tier) write a short report from them, and add it to the topic's feed, reports/<file>.xml.
 // Follow https://<your site>/reports/<file>.xml in BT Feeder and each report shows up as a post.
 //
-// Which topics run: --topic <file> (or TOPIC), else the topic whose cron matches SCHEDULE (the workflow passes
-// the schedule line that started it), else all of them.
+// Which topics run: --topic <file> (or TOPIC; "all" for every topic), else the ones that are due: their hour (Morocco
+// time) has come and they have no report yet today. So a run GitHub drops or delays is made up by the next one.
 // Needs GEMINI_API_KEY (free key from aistudio.google.com). Optional: GEMINI_MODEL, SITE_URL.
 // Test without Gemini or Google News: node scripts/ai-report.mjs --topic world --news <file.xml> --dry-run
 
@@ -15,9 +15,10 @@ const EN = { hl: "en-US", gl: "US", ceid: "US:en" };
 const AR_MA = { hl: "ar", gl: "MA", ceid: "MA:ar" };
 const OUTLETS = { "feeds.bbci.co.uk": "BBC", "www.aljazeera.com": "Al Jazeera", "feeds.npr.org": "NPR" };   // source names for feeds that are one outlet
 
-// cron is UTC and must match a schedule line in the workflow. Morocco is UTC+1 (UTC+0 during Ramadan).
+// at: the hour (Morocco time, Africa/Casablanca, so Ramadan's clock change is followed) from which the day's report is due.
+const ZONE = "Africa/Casablanca";
 const TOPICS = [
-  { file: "world", name: "World news", cron: "0 7 * * *",                   // 08:00 Morocco
+  { file: "world", name: "World news", at: 8,
     news: [   // several outlets, so one refusing doesn't stop the report
       "https://feeds.bbci.co.uk/news/world/rss.xml",
       "https://www.aljazeera.com/xml/rss/all.xml",
@@ -25,10 +26,10 @@ const TOPICS = [
       "https://news.google.com/rss/headlines/section/topic/WORLD?" + new URLSearchParams(EN)
     ],
     brief: "the most important world news of the last day" },
-  { file: "real-madrid", name: "Real Madrid", cron: "0 13 * * *",           // 14:00 Morocco
+  { file: "real-madrid", name: "Real Madrid", at: 14,
     news: search('"Real Madrid" when:1d', EN),
     brief: "Real Madrid news (football and basketball) of the last day" },
-  { file: "morocco", name: "أخبار المغرب", cron: "0 17 * * *", lang: "ar",   // 18:00 Morocco
+  { file: "morocco", name: "أخبار المغرب", at: 18, lang: "ar",
     news: search("المغرب when:1d", AR_MA),
     brief: "the most important news about Morocco of the last day" }
 ];
@@ -44,15 +45,26 @@ const STATE = new URL("reports.json", DIR);
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const DRY = args.includes("--dry-run");
-const want = opt("--topic") || process.env.TOPIC || "";
-const schedule = process.env.SCHEDULE || "";
-const run = args.includes("--feeds-only") ? []   // only rewrite the feeds (e.g. after changing SITE_URL)
-  : want && want !== "all" ? TOPICS.filter(t => t.file === want)
-  : schedule ? TOPICS.filter(t => t.cron === schedule) : TOPICS;
-if (!run.length && !args.includes("--feeds-only")) { console.error(`No topic for "${want || schedule}". Topics: ${TOPICS.map(t => t.file).join(", ")}`); process.exit(1); }
+const want = opt("--topic") || process.env.TOPIC || "due";
 
 const state = await readFile(STATE, "utf8").then(JSON.parse).catch(() => ({ reports: [], seen: [] }));
 const seen = new Set(state.seen);
+
+const local = (d) => Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: ZONE, year: "numeric", month: "2-digit",
+  day: "2-digit", hour: "2-digit", hourCycle: "h23" }).formatToParts(d).map(p => [p.type, p.value]));
+const now = local(new Date()), today = `${now.year}-${now.month}-${now.day}`;
+const doneToday = (t) => state.reports.some(r => {
+  if (r.topic !== t.file) return false;
+  if (r.day) return r.day === today;
+  const l = local(new Date(r.date));
+  return `${l.year}-${l.month}-${l.day}` === today;
+});
+const run = args.includes("--feeds-only") ? []   // only rewrite the feeds (e.g. after changing SITE_URL)
+  : want === "all" ? TOPICS
+  : want === "due" ? TOPICS.filter(t => +now.hour >= t.at && !doneToday(t))
+  : TOPICS.filter(t => t.file === want);
+if (want !== "due" && !run.length && !args.includes("--feeds-only")) { console.error(`No topic "${want}". Topics: ${TOPICS.map(t => t.file).join(", ")}`); process.exit(1); }
+console.log(`${today} ${now.hour}:00 Morocco: ${run.length ? run.map(t => t.file).join(", ") : "nothing due"}`);
 
 for (const topic of run) {
   try {
@@ -71,7 +83,7 @@ for (const topic of run) {
 
     const date = new Date().toISOString();
     const first = fresh[(report.points[0].sources || [1])[0] - 1] || fresh[0];
-    state.reports.unshift({ id: `${topic.file}-${date}`, topic: topic.file, date,
+    state.reports.unshift({ id: `${topic.file}-${date}`, topic: topic.file, date, day: today,
       title: report.title || topic.name, link: first.link, html: toHtml(topic, report, fresh) });
     console.log(`${topic.file}: "${report.title}" from ${fresh.length} articles`);
   } catch (e) {
