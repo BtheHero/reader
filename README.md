@@ -223,7 +223,10 @@ and variables → Actions), run **Actions → AI reports → Run workflow** (top
   `u/name`; BT Feeder follows its feed at `www.reddit.com/…/.rss` (Reddit's pages don't link to it, and
   `old.reddit.com` refuses Cloudflare).
 - Posts are tidied: the "submitted by … [link] [comments]" table is removed, image posts get their full-size picture,
-  link posts show the site they link to, and YouTube links play inline. Opening a post's original goes to its comments.
+  link posts show the site they link to, and YouTube links play inline. Reddit videos (v.redd.it, crossposts
+  included) and GIFs (Reddit's own, imgur `.gifv`) play in BT Feeder's player; GIFs loop silently. Reddit keeps a
+  video's sound apart: where the browser plays HLS (Safari, Android) its HLS stream is used, elsewhere the MP4 plays
+  with its sound file kept in step. Opening a post's original goes to its comments.
 - Reddit sometimes rate-limits; a failed refresh just tries again next time.
 
 ## Podcasts

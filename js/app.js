@@ -160,7 +160,8 @@
     const title = /^\/user\//.test(path) ? "u/" + path.split("/")[2] : first.subreddit_name_prefixed && /^\/r\/[\w-]+(\/|$)/.test(path) ? first.subreddit_name_prefixed : "Reddit";
     const entries = posts.map(d => {
       const link = "https://www.reddit.com" + d.permalink;
-      const pic = (o) => o && (o.u || o.gif || o.mp4) || "";
+      // (An animated gallery item has a GIF and an MP4 but no still: its GIF animates as a picture)
+      const pic = (o) => o && (o.u || o.gif) || "";
       const preview = d.preview && d.preview.images && d.preview.images[0] && d.preview.images[0].source && d.preview.images[0].source.url;
       const gallery = d.is_gallery && d.media_metadata && d.gallery_data ? d.gallery_data.items.map(g => pic((d.media_metadata[g.media_id] || {}).s)).filter(Boolean) : [];
       let md = d.selftext_html ? d.selftext_html.replace(/<!--\s*SC_(ON|OFF)\s*-->/g, "") : "";
@@ -169,7 +170,16 @@
         md = md ? md.replace(/<\/div>\s*$/, imgs + "</div>") : '<div class="md">' + imgs + "</div>";
       }
       const thumb = gallery[0] || (d.over_18 ? "" : preview) || (/^https?:/.test(d.thumbnail || "") ? d.thumbnail : "");
-      const html = "<table><tr><td>" + (thumb ? '<a href="' + x(link) + '"><img src="' + x(thumb) + '" alt="" /></a>' : "") + "</td><td>" + md +
+      // A video or GIF: Reddit's own (v.redd.it, also of a crosspost), its MP4 of a GIF or of a linked GIF (imgur…).
+      // Passed to Parse.redditify as a <video> it reads and replaces.
+      const src = (d.crosspost_parent_list && d.crosspost_parent_list[0]) || d;
+      const rv = (src.secure_media && src.secure_media.reddit_video) || (src.media && src.media.reddit_video) ||
+        (src.preview && src.preview.reddit_video_preview) || (d.preview && d.preview.reddit_video_preview);
+      const gifMp4 = d.preview && d.preview.images && d.preview.images[0] && d.preview.images[0].variants && d.preview.images[0].variants.mp4 && d.preview.images[0].variants.mp4.source;
+      let vid = "";
+      if (rv && rv.fallback_url) vid = '<video data-reddit="1" data-mp4="' + x(rv.fallback_url) + '" data-hls="' + x(rv.hls_url || "") + '" data-sound="' + (rv.has_audio === false || rv.is_gif ? "0" : "1") + '" data-gif="' + (rv.is_gif ? "1" : "0") + '"' + (rv.width ? ' width="' + (+rv.width) + '" height="' + (+rv.height) + '"' : "") + "></video>";
+      else if (gifMp4 && gifMp4.url) vid = '<video data-reddit="1" data-mp4="' + x(gifMp4.url) + '" data-hls="" data-sound="0" data-gif="1"></video>';
+      const html = "<table><tr><td>" + (thumb ? '<a href="' + x(link) + '"><img src="' + x(thumb) + '" alt="" /></a>' : "") + "</td><td>" + vid + md +
         ' submitted by <a href="https://www.reddit.com/user/' + x(d.author) + '"> /u/' + x(d.author) + " </a> <br/>" +
         ' <span><a href="' + x(gallery.length ? link : d.url_overridden_by_dest || d.url || link) + '">[link]</a></span> <span><a href="' + x(link) + '">[comments]</a></span></td></tr></table>';
       const when = new Date((d.created_utc || 0) * 1000).toISOString();
@@ -2115,8 +2125,37 @@
     m.preload = "metadata";
     m.playsInline = true;
     if (v.gif) { m.loop = true; m.muted = true; }
-    m.src = v.url;
+    // Sources to try in turn: an HLS playlist where the browser plays HLS itself (Safari, Android), then the MP4s
+    const hls = !v.gif && v.hls && m.canPlayType("application/vnd.apple.mpegurl") ? v.hls : "";
+    const srcs = [hls, v.url, ...(v.alt || [])].filter(Boolean);
+    m.src = srcs.shift();
     if (it.image && !v.audio) m.poster = it.image;
+    // A video whose sound is a file of its own (Reddit), played beside the MP4 (an HLS playlist has the sound in it)
+    let snd = null;
+    const withSound = () => {
+      if (snd || !v.track || !v.track.length || v.gif || m.src === hls) return;
+      const tries = v.track.slice();
+      snd = el("audio");
+      snd.preload = "auto";
+      snd.hidden = true;
+      snd.src = tries.shift();
+      snd.addEventListener("error", () => { if (tries.length) snd.src = tries.shift(); else { snd.remove(); snd = null; v.track = []; } });
+      const sync = () => { if (snd && Math.abs(snd.currentTime - m.currentTime) > 0.3) snd.currentTime = m.currentTime; };
+      const go = () => { if (!snd) return; sync(); if (!m.paused && m.readyState >= 3) snd.play().catch(() => {}); };
+      const stop = () => { if (snd) snd.pause(); };
+      const level = () => { if (snd) { snd.volume = m.volume; snd.muted = m.muted; snd.playbackRate = m.playbackRate; } };
+      snd.addEventListener("loadedmetadata", () => { level(); go(); });
+      m.addEventListener("play", go);
+      m.addEventListener("playing", go);
+      m.addEventListener("pause", stop);
+      m.addEventListener("waiting", stop);
+      m.addEventListener("ended", stop);
+      m.addEventListener("seeked", go);
+      m.addEventListener("volumechange", level);
+      m.addEventListener("ratechange", level);
+      m.addEventListener("timeupdate", sync);
+      wrap.append(snd);
+    };
     m.addEventListener("loadedmetadata", () => { if (start && !v.gif) m.currentTime = start; m.play().catch(() => {}); });
     if (!v.gif) {
       m.addEventListener("play", () => { if (player.media === m) { player.playing = !v.audio; awake(); } });
@@ -2125,7 +2164,12 @@
       m.addEventListener("pause", () => progress(m.currentTime, m.duration, true));
       m.addEventListener("ended", () => finished());
     }
-    m.addEventListener("error", () => { if (onError) onError(); else wrap.replaceChildren(el("p", "muted", "This file can't be played here.")); });
+    m.addEventListener("loadedmetadata", withSound);
+    m.addEventListener("error", () => {
+      if (srcs.length) { m.src = srcs.shift(); return; }
+      if (snd) { snd.pause(); snd.remove(); snd = null; }
+      if (onError) onError(); else wrap.replaceChildren(el("p", "muted", "This file can't be played here."));
+    });
     player.media = m;
     wrap.append(m);
     watchPlayer(wrap);

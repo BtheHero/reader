@@ -700,6 +700,14 @@ const Parse = (() => {
       const thumb = doc.querySelector("td img");
       const thumbSrc = thumb ? absolute(thumb.getAttribute("src"), "https://www.reddit.com/") : "";
       let html = out;
+      const vid = redditVideo(doc, shared);
+      if (vid) {
+        it.video = vid;
+        if (thumbSrc) it.image = thumbSrc;
+        it.html = html;
+        it.author = (it.author || "").replace(/^\/u\//, "u/");
+        continue;
+      }
       const isImage = /^https:\/\/(i\.redd\.it|i\.imgur\.com|preview\.redd\.it)\/[^?#]+\.(jpe?g|png|gif|webp)(\?|$)/i.test(shared);
       if (isImage) {
         it.image = shared;
@@ -721,6 +729,44 @@ const Parse = (() => {
       it.author = (it.author || "").replace(/^\/u\//, "u/");
     }
     return parsed;
+  }
+
+  // A Reddit post's video or GIF as a playable file: { kind: "file", url (MP4), type, audio: false, gif,
+  // hls (Reddit's HLS playlist, with sound), alt (more MP4s to try), track (sound files to try alongside the MP4) }.
+  // Reddit keeps a video's picture and sound apart (DASH): its HLS playlist has both, where the browser plays HLS;
+  // elsewhere the MP4 plays with its sound file beside it. From the API listing (a <video data-reddit> written by
+  // the app) or from the post's link (v.redd.it, imgur .gifv). null when it's neither.
+  function redditVideo(doc, shared) {
+    const m = doc.querySelector("video[data-reddit]");
+    if (m) {
+      const mp4 = m.getAttribute("data-mp4") || "";
+      if (!/^https:\/\//.test(mp4)) return null;
+      const gif = m.getAttribute("data-gif") === "1";
+      const vr = /^https:\/\/v\.redd\.it\/(\w+)\//.exec(mp4);
+      const hls = m.getAttribute("data-hls") || "";
+      return { kind: "file", url: mp4, type: "video/mp4", audio: false, gif,
+        ...(/^https:\/\//.test(hls) ? { hls } : {}),
+        ...(vr && !gif && m.getAttribute("data-sound") !== "0" ? { track: redditSound(vr[1]) } : {}) };
+    }
+    let u;
+    try { u = new URL(shared); } catch (e) { return null; }
+    if (u.hostname === "v.redd.it") {
+      const id = (/^\/(\w+)/.exec(u.pathname) || [])[1];
+      if (!id) return null;
+      const base = "https://v.redd.it/" + id + "/";
+      const sizes = ["720", "480", "360", "1080", "240"].map(q => base + "DASH_" + q + ".mp4");
+      return { kind: "file", url: sizes[0], type: "video/mp4", audio: false, gif: false, hls: base + "HLSPlaylist.m3u8", alt: sizes.slice(1), track: redditSound(id) };
+    }
+    const im = /^\/(\w+)\.(gifv|gif|mp4)$/i.exec(u.pathname);
+    if (/^(i\.)?imgur\.com$/i.test(u.hostname) && im && !/^gif$/i.test(im[2])) {
+      return { kind: "file", url: "https://i.imgur.com/" + im[1] + ".mp4", type: "video/mp4", audio: false, gif: /gifv/i.test(im[2]) };
+    }
+    return null;
+  }
+
+  // Where Reddit keeps a video's sound (the name changed over the years); a video without sound has none of them
+  function redditSound(id) {
+    return ["DASH_AUDIO_128.mp4", "DASH_AUDIO_64.mp4", "DASH_audio.mp4", "audio"].map(n => "https://v.redd.it/" + id + "/" + n);
   }
 
   function hostOf(u) { try { return new URL(u).hostname; } catch (e) { return ""; } }
