@@ -27,8 +27,11 @@ const TOPICS = [
     ],
     brief: "the most important world news of the last day" },
   { file: "real-madrid", name: "Real Madrid", at: 14,
-    news: search('"Real Madrid" when:1d', EN),
-    brief: "Real Madrid news (football and basketball) of the last day" },
+    news: search('"Real Madrid" -basketball -baloncesto -EuroLeague -Euroliga -femenino -"Liga F" -women when:1d', EN),
+    // men's football team only: headlines about the basketball or women's teams never reach the model
+    exclude: /basket|baloncesto|euroleague|euroliga|\bnba\b|\bacb\b|femenin|\bwomen|\bwomen's|\bliga f\b|\bwsl\b|\buwcl\b|ladies/i,
+    brief: "news about Real Madrid's men's football team of the last day",
+    rules: "Only the men's football team: leave out anything about Real Madrid's basketball or women's teams." },
   { file: "morocco", name: "أخبار المغرب", at: 18, lang: "ar",
     news: search("المغرب when:1d", AR_MA),
     brief: "the most important news about Morocco of the last day" }
@@ -72,6 +75,7 @@ for (const topic of run) {
     const last = state.reports.find(r => r.topic === topic.file);
     const since = last ? Date.parse(last.date) - 3600e3 : Date.now() - 26 * 3600e3;
     const fresh = xmls.flatMap(([xml, url]) => parseNews(xml, url))
+      .filter(a => !(topic.exclude && topic.exclude.test(a.title)))
       .filter(a => !seen.has(a.link) && !seen.has(a.title) && (!a.date || a.date > since))
       .sort((a, b) => b.date - a.date)
       .slice(0, MAX_ARTICLES);
@@ -154,7 +158,7 @@ Rules:
 - Skip clickbait, opinion pieces, minor or repeated stories, and anything that says nothing new.
 - Mark rumours and unconfirmed claims as such ("reportedly").
 - "title": the main story itself as a headline, at most 10 words (never a generic label like "News briefing"). "summary": one sentence on the big picture.
-${topic.lang === "ar" ? "- Write the title, summary and points in Modern Standard Arabic.\n" : ""}- If nothing here is real news, answer {"skip": true}.
+${topic.rules ? `- ${topic.rules}\n` : ""}${topic.lang === "ar" ? "- Write the title, summary and points in Modern Standard Arabic.\n" : ""}- If nothing here is real news, answer {"skip": true}.
 
 Answer as JSON: {"title": string, "summary": string, "points": [{"text": string, "sources": [number]}]}`;
 
