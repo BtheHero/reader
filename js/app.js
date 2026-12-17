@@ -47,7 +47,17 @@
   // ---------- Saving ----------
 
   // Saved on this device, and mirrored to the account when signed in (account.js)
-  const saveFeeds = () => { Account.changed("feeds"); return Store.set("feeds", S.feeds); };
+  // Every change to the feeds also tells the Android app which feeds to alert on, so an unfollowed feed, or one whose
+  // alerts were turned off (here or on another device through sync), stops sending notifications right away
+  const saveFeeds = () => { Account.changed("feeds"); syncAlerts(); return Store.set("feeds", S.feeds); };
+  let alertsSent = null;
+  function syncAlerts() {
+    const app = window.ReaderApp;
+    if (!app || !app.setAlerts) return;
+    const list = JSON.stringify(S.feeds.filter(f => f.notify).map(f => ({ id: f.id, url: f.url, title: f.title })));
+    if (list === alertsSent) return;
+    try { app.setAlerts(list); alertsSent = list; } catch (e) { /* older app */ }
+  }
   const saveSettings = () => { Account.changed("settings"); return Store.set("settings", S.settings); };
   const saveItems = (list) => Store.putItems(list.filter(it => !it.virtual).map(it => ({ ...it })));
 
@@ -3804,10 +3814,7 @@
     queue: [],
     feeds: () => S.feeds.filter(f => f.notify),
     // Tell the Android app which feeds to watch
-    sync() {
-      const app = window.ReaderApp;
-      if (app && app.setAlerts) { try { app.setAlerts(JSON.stringify(Alerts.feeds().map(f => ({ id: f.id, url: f.url, title: f.title })))); } catch (e) { /* older app */ } }
-    },
+    sync: syncAlerts,
     async ask() {
       if (window.ReaderApp) return true;
       if (!("Notification" in window)) { toast("This browser can't show notifications"); return false; }
