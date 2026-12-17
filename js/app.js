@@ -54,11 +54,20 @@
   function syncAlerts() {
     const app = window.ReaderApp;
     if (!app || !app.setAlerts) return;
-    const list = JSON.stringify(S.feeds.filter(f => f.notify).map(f => ({ id: f.id, url: f.url, title: f.title })));
+    // With each feed, what hides its posts from the timeline (its filters, muted words, blocked X accounts, a snooze,
+    // Shorts), so the app's background check doesn't alert about a post you'd never see
+    const words = (t) => (t || "").split(",").map(w => w.trim().toLowerCase()).filter(Boolean);
+    const set = S.settings || {};
+    const muted = words(set.mutedWords), blocked = (set.xBlocked || []).map(h => h.toLowerCase());
+    const list = JSON.stringify(S.feeds.filter(f => f.notify).map(f => {
+      const r = f.filters || {};
+      return { id: f.id, url: f.url, title: f.title, x: !!f.x, mute: words(r.mute), only: words(r.only), mediaOnly: !!r.mediaOnly,
+        noReposts: !!r.noReposts, noReplies: !!r.noReplies, snoozeUntil: f.snoozeUntil || 0, muted, blocked, hideShorts: !!set.hideShorts };
+    }));
     if (list === alertsSent) return;
     try { app.setAlerts(list); alertsSent = list; } catch (e) { /* older app */ }
   }
-  const saveSettings = () => { Account.changed("settings"); return Store.set("settings", S.settings); };
+  const saveSettings = () => { Account.changed("settings"); syncAlerts(); return Store.set("settings", S.settings); };
   const saveItems = (list) => Store.putItems(list.filter(it => !it.virtual).map(it => ({ ...it })));
 
   // ---------- Fetching ----------

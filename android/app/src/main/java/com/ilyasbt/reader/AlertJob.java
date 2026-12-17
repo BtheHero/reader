@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -135,6 +136,16 @@ public class AlertJob extends JobService {
     private static final Pattern LINK_HREF = Pattern.compile("<link[^>]*href=[\"']([^\"']+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern TITLE = Pattern.compile("<title[^>]*>([\\s\\S]*?)</title>", Pattern.CASE_INSENSITIVE);
     private static final Pattern DATE = Pattern.compile("<(pubDate|published|updated|dc:date)[^>]*>([\\s\\S]*?)</\\1>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BODY = Pattern.compile("<(content:encoded|description|content|summary)[^>]*>([\\s\\S]*?)</\\1>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern AUTHOR = Pattern.compile("<(dc:creator|author)[^>]*>([\\s\\S]*?)</\\1>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MEDIA = Pattern.compile("<(enclosure|media:content|media:thumbnail|media:group)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern IMG = Pattern.compile("<(img|video)\\b", Pattern.CASE_INSENSITIVE);
+    // A post quoted by an X post (Nitter appends it): <hr/><blockquote><b>Name (@handle)</b>…</blockquote>
+    private static final Pattern QUOTE = Pattern.compile("<hr\\s*/?>\\s*<blockquote>([\\s\\S]*?)</blockquote>\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern QUOTE_WHO = Pattern.compile("\\(@([A-Za-z0-9_]{1,15})\\)");
+
+    // What posts() gives for each post
+    static final int ID = 0, TITLE_ = 1, DATE_ = 2, TEXT = 3, QUOTED = 4, HAS_MEDIA = 5, LINK = 6, AUTHOR_ = 7, QUOTE_HANDLE = 8;
 
     /** A post's date in milliseconds, 0 when unknown */
     static long date(String s) {
@@ -144,7 +155,7 @@ public class AlertJob extends JobService {
         return 0;
     }
 
-    static List<String[]> posts(String body) {   // [id, title, date]
+    static List<String[]> posts(String body) {   // see ID … QUOTE_HANDLE
         List<String[]> out = new ArrayList<>();
         if (body == null) return out;
         String t = body.trim();
@@ -154,7 +165,15 @@ public class AlertJob extends JobService {
                 for (int i = 0; items != null && i < items.length(); i++) {
                     JSONObject it = items.getJSONObject(i);
                     String id = it.optString("id", it.optString("url", ""));
-                    if (!id.isEmpty()) out.add(new String[]{id, it.optString("title", it.optString("content_text", "")), it.optString("date_published", "")});
+                    if (id.isEmpty()) continue;
+                    String title = it.optString("title", it.optString("content_text", ""));
+                    String html = it.optString("content_html", "");
+                    String text = (title + " " + clean(html) + " " + it.optString("content_text", "")).toLowerCase(Locale.ROOT);
+                    boolean media = !it.optString("image", "").isEmpty() || !it.optString("banner_image", "").isEmpty()
+                            || it.optJSONArray("attachments") != null || IMG.matcher(html).find();
+                    JSONObject a = it.optJSONObject("author");
+                    out.add(new String[]{id, title, it.optString("date_published", ""), text, "", media ? "1" : "",
+                            it.optString("url", ""), a == null ? "" : a.optString("name", ""), ""});
                 }
             } catch (JSONException e) { /* not a feed */ }
             return out;
@@ -165,7 +184,24 @@ public class AlertJob extends JobService {
             String id = first(GUID, e, 2);
             if (id.isEmpty()) id = first(LINK_TEXT, e, 1);
             if (id.isEmpty()) id = first(LINK_HREF, e, 1);
-            if (!id.isEmpty()) out.add(new String[]{id, first(TITLE, e, 1), first(DATE, e, 2)});
+            if (id.isEmpty()) continue;
+            String title = first(TITLE, e, 1);
+            // The post's own HTML (often escaped inside the feed), with any quoted post kept apart
+            String html = raw(BODY, e, 2);
+            String quote = "", quoteHandle = "";
+            Matcher q = QUOTE.matcher(html);
+            if (q.find()) {
+                quote = q.group(1);
+                html = html.substring(0, q.start());
+                Matcher w = QUOTE_WHO.matcher(quote);
+                if (w.find()) quoteHandle = w.group(1);
+            }
+            String author = first(AUTHOR, e, 2);
+            String link = first(LINK_TEXT, e, 1);
+            if (link.isEmpty()) link = first(LINK_HREF, e, 1);
+            String text = (title + " " + clean(html) + " " + author).toLowerCase(Locale.ROOT);
+            boolean media = IMG.matcher(html).find() || MEDIA.matcher(e).find();
+            out.add(new String[]{id, title, first(DATE, e, 2), text, clean(quote).toLowerCase(Locale.ROOT), media ? "1" : "", link, author, quoteHandle});
         }
         return out;
     }
@@ -176,10 +212,63 @@ public class AlertJob extends JobService {
         return clean(m.group(group));
     }
 
+    /** A tag's content with CDATA unwrapped and entities decoded, but its HTML kept */
+    private static String raw(Pattern p, String s, int group) {
+        Matcher m = p.matcher(s);
+        if (!m.find()) return "";
+        String t = m.group(group).replaceAll("(?s)<!\\[CDATA\\[(.*?)]]>", "$1");
+        return t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&");
+    }
+
     private static String clean(String s) {
         s = s.replaceAll("(?s)<!\\[CDATA\\[(.*?)]]>", "$1").replaceAll("<[^>]+>", " ");
         s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&nbsp;", " ").replace("&amp;", "&");
         return s.replaceAll("\\s+", " ").trim();
+    }
+
+    // ---------- What the timeline hides (as hider() in app.js): no alert for those ----------
+
+    private static final Pattern REPOST = Pattern.compile("^RT (?:by )?@([A-Za-z0-9_]{1,15})");
+    private static final Pattern REPLY = Pattern.compile("^R to @\\w+");
+
+    private static List<String> list(JSONObject o, String key) {
+        List<String> out = new ArrayList<>();
+        JSONArray a = o.optJSONArray(key);
+        for (int i = 0; a != null && i < a.length(); i++) {
+            String w = a.optString(i, "").trim().toLowerCase(Locale.ROOT);
+            if (!w.isEmpty()) out.add(w);
+        }
+        return out;
+    }
+
+    private static boolean any(List<String> words, String text) {
+        for (String w : words) if (text.contains(w)) return true;
+        return false;
+    }
+
+    static boolean hidden(JSONObject feed, String[] post) {
+        String title = post[TITLE_], text = post[TEXT];
+        // YouTube Shorts, when they're hidden
+        if (feed.optBoolean("hideShorts") && post[LINK].contains("/shorts/")) return true;
+        // Muted words: in the post, or in the post it quotes
+        if (any(list(feed, "muted"), text + " " + post[QUOTED])) return true;
+        Matcher rt = REPOST.matcher(title);
+        boolean repost = rt.find(), reply = REPLY.matcher(title).find();
+        // Blocked X accounts: their reposts, and posts quoting them
+        List<String> blocked = list(feed, "blocked");
+        if (feed.optBoolean("x") && !blocked.isEmpty()) {
+            String by = repost ? rt.group(1).toLowerCase(Locale.ROOT) : "";
+            String author = post[AUTHOR_].trim().toLowerCase(Locale.ROOT);
+            if (repost && (blocked.contains(by) || (author.startsWith("@") && blocked.contains(author.substring(1))))) return true;
+            if (!post[QUOTE_HANDLE].isEmpty() && blocked.contains(post[QUOTE_HANDLE].toLowerCase(Locale.ROOT))) return true;
+        }
+        // The feed's own filters
+        if (feed.optBoolean("noReposts") && repost) return true;
+        if (feed.optBoolean("noReplies") && reply) return true;
+        if (feed.optBoolean("mediaOnly") && post[HAS_MEDIA].isEmpty()) return true;
+        if (any(list(feed, "mute"), text)) return true;
+        List<String> only = list(feed, "only");
+        return !only.isEmpty() && !any(only, text);
     }
 
     // ---------- New since last time: a notification ----------
@@ -196,7 +285,7 @@ public class AlertJob extends JobService {
         StringBuilder now = new StringBuilder();
         for (String[] post : posts) {
             long d = date(post[2]);
-            if (!seen.contains(post[0]) && (d == 0 || d > left)) fresh.add(post);
+            if (!seen.contains(post[0]) && (d == 0 || d > left) && !hidden(feed, post)) fresh.add(post);
             if (now.length() > 0) now.append('\n');
             now.append(post[0].replace('\n', ' '));
         }
@@ -204,7 +293,8 @@ public class AlertJob extends JobService {
         for (String s : seen) if (!s.isEmpty() && now.length() < 60000) now.append('\n').append(s);
         p.edit().putString(key, now.toString()).apply();
         // The first check only learns what's there
-        if (!first && !fresh.isEmpty()) notify(c, feed, fresh);
+        // A snoozed feed stays quiet until the snooze ends
+        if (!first && !fresh.isEmpty() && feed.optLong("snoozeUntil", 0) <= System.currentTimeMillis()) notify(c, feed, fresh);
     }
 
     private static void notify(Context c, JSONObject feed, List<String[]> fresh) {
