@@ -65,7 +65,7 @@ post in the timeline without going back to it.
   both new are one card, never the post and then the post again with its comment; they count as one, and are read
   together. If you'd already read the post, a later comment brings it back in short (two lines and a small picture).
   Threads of more than four posts show the start and the newest, with "Show N more". The card's buttons act on its
-  newest post; tap any post in it to open that one. Starred and Read later keep each saved post on its own.
+  newest post; tap any post in it to open that one in the app (so does the post shown above a comment you've opened). Starred and Read later keep each saved post on its own.
   The feed doesn't say which post a comment answers: the X session does, otherwise its Nitter page is looked up once
   (after a refresh, for up to 2.5 seconds; an answer that takes longer joins the two when it arrives). If it can't be
   found, the comment stands alone, labelled.

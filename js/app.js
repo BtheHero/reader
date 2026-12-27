@@ -1858,13 +1858,12 @@
   // null when it isn't known (yet), can't be read, or is by an account you blocked or has a muted word.
   function answeredPost(it, f) {
     const id = xPostId(it), who = isRepost(it) ? repostOf(it) : f.x;
-    const saved = (h, pid) => { const pf = h && xFollowed(h); return (pf && S.items.get(pf.id + "|x:" + pid)) || S.items.get(it.feedId + "|x:" + pid); };
-    let mine = it.re ? saved(replyTo(it), it.re) : null, p = null;
+    let mine = it.re ? savedPost(replyTo(it), it.re, it.feedId) : null, p = null;
     if (!mine) {
       const r = xReply(id, who, "parent");
       p = r && r.parent;
       if (!p || p.unavailable || !p.handle) return null;
-      mine = p.id && saved(p.handle, p.id);
+      mine = savedPost(p.handle, p.id, it.feedId);
     }
     if (mine) {
       const a = authorOf(mine, feedById(mine.feedId) || f);
@@ -3329,12 +3328,15 @@
   }
 
   // The post a reply answers, above the reply in the reading view: its account, time, text and picture.
-  // Tapping it opens it on X (or your Nitter server).
+  // Tapping it opens that post here, in BT Feeder.
   function parentEl(p, f) {
     if (p.unavailable) return el("div", "xparent gone", p.unavailable);
-    const card = el("a", "xparent");
-    const link = p.id ? "https://x.com/" + p.handle + "/status/" + p.id : "https://x.com/" + p.handle;
-    card.href = f ? viewLink(link, f) : link; card.target = "_blank"; card.rel = "noopener noreferrer";
+    const card = el("div", "xparent");
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", "Open the post it replies to");
+    card.onclick = () => openPost(p, f ? f.id : "");
+    card.onkeydown = (e) => { if (e.key === "Enter") { e.stopPropagation(); card.onclick(); } };
     card.append(el("div", "plabel", "↩ The post it replies to"));
     const prof = p.handle ? xProfile(p.handle) : null;
     const head = el("div", "qhead");
@@ -3664,15 +3666,26 @@
     });
   }
 
-  // The post a comment answers, opened from its card: yours if you have it, else on its own like a quoted post
+  // The post a comment answers, opened from the comment's card
   function openAbove(it) {
     const t = talkOf(it, feedById(it.feedId) || {}), p = t && t.above;
-    if (!p) return openArticle(it.key);
-    if (p.key && S.items.has(p.key)) return openArticle(p.key);
+    if (p) openPost(p, it.feedId); else openArticle(it.key);
+  }
+
+  // Your saved copy of an X post, if you have it: from its author's feed, or from this one
+  function savedPost(handle, id, feedId) {
+    const pf = handle && xFollowed(handle);
+    return (id && ((pf && S.items.get(pf.id + "|x:" + id)) || S.items.get(feedId + "|x:" + id))) || null;
+  }
+
+  // An X post found by a lookup, opened in the app: your saved copy if you have it, else on its own like a quoted post
+  function openPost(p, feedId) {
+    const mine = savedPost(p.handle, p.id, feedId);
+    if (mine) return openArticle(mine.key);
     openArticle({
       virtual: true,
-      key: "above:" + (p.id || it.key),
-      feedId: it.feedId,
+      key: "above:" + (p.id || p.handle),
+      feedId,
       id: "x:" + p.id,
       title: Parse.plain(p.html, 90) || "@" + p.handle,
       link: p.id ? "https://x.com/" + p.handle + "/status/" + p.id : "https://x.com/" + p.handle,
