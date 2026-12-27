@@ -466,6 +466,7 @@ const Parse = (() => {
         date: Date.parse(post.legacy.created_at) || (Number(BigInt(id) >> 22n) + X_EPOCH),
         author: "@" + who.handle,
         html: body.html,
+        re: post.legacy.in_reply_to_status_id_str || "",
         image: body.image,
         video: body.video ? { kind: "file", url: body.video, type: "video/mp4", audio: false } : null
       });
