@@ -34,6 +34,8 @@
     query: "",
     current: null,           // key of the open article
     shown: [],               // keys in the list, in order
+    cards: new Map(),        // X conversations shown as one card: its key (its newest post) -> the keys of all its posts
+    leads: new Map(),        // a post in such a card -> the card's key
     rendered: 0,
     refreshing: false
   };
@@ -520,12 +522,14 @@
       const it = { key, feedId: feed.id, id: p.id, title: p.title, link: p.link, date, author: p.author, html: p.html, image: p.image, video: p.video || null,
         read: old ? old.read : false, readAt: old ? old.readAt || 0 : 0, star: old ? old.star : false, seen: old ? old.seen : now,
         pos: old ? old.pos || 0 : 0, dur: old ? old.dur || 0 : 0, watched: old ? !!old.watched : false, quote: p.quote || null, poll: p.poll || null };
+      // The X post it answers, when the source says (the X session does; Nitter's feed doesn't, so it's looked up)
+      if (p.re || (old && old.re)) it.re = p.re || old.re;
       if (old) for (const k of ITEM_KEEP) if (old[k] != null) it[k] = old[k];
       // The article's own picture, found earlier for a post its feed sends without one
       if (!it.image && it.og && !it.video && !feed.noOg) it.image = it.og;
       if (old && old.ytDur != null) { it.ytDur = old.ytDur; it.ytLive = old.ytLive; it.ytState = old.ytState; it.ytChecked = old.ytChecked; }
       if (!old) { added++; if (S.newKeys) S.newKeys.add(key); if (alerting) Alerts.queue.push(key); }
-      if (!old || old.title !== it.title || old.html !== it.html || old.date !== it.date || old.image !== it.image || JSON.stringify(old.video || null) !== JSON.stringify(it.video) || JSON.stringify(old.quote || null) !== JSON.stringify(it.quote) || JSON.stringify(old.poll || null) !== JSON.stringify(it.poll)) {
+      if (!old || old.title !== it.title || old.html !== it.html || old.date !== it.date || old.image !== it.image || JSON.stringify(old.video || null) !== JSON.stringify(it.video) || JSON.stringify(old.quote || null) !== JSON.stringify(it.quote) || JSON.stringify(old.poll || null) !== JSON.stringify(it.poll) || (old.re || "") !== (it.re || "")) {
         S.items.set(key, it); changed.push(it);
       }
     });
@@ -651,12 +655,12 @@
   // Put a post's card back together where it is (a picture arrived), keeping what's on screen in place
   function redrawRow(it) {
     if (S.view === "podcasts") return;
-    const row = document.querySelector('#items .post[data-key="' + CSS.escape(it.key) + '"]');
+    const row = rowOf(it.key);
     if (!row) return;
     const tl = $("timeline");
     const above = row.getBoundingClientRect().bottom <= tl.getBoundingClientRect().top + 1;
     const h = row.offsetHeight;
-    const fresh = itemRow(it);
+    const fresh = itemRow(S.items.get(row.dataset.key) || it);
     row.replaceWith(fresh);
     readObserver.unobserve(row);
     readObserver.observe(fresh);
@@ -757,10 +761,13 @@
         failed -= n; fromDiscord += n;
         if (n) live();
       }
+      // New comments: which posts they answer, so a post and the comments on it come in as one card
+      await talksKnown([...S.newKeys]);
     })();
     // Only posts that will actually show here count as new: not ones hidden by filters, blocks, hidden
     // Shorts, other views, or feeds kept to their group
-    const visibleNew = (keys) => { const shown = new Set(viewItems().map(i => i.key)); return keys.filter(k => shown.has(k)).length; };
+    // (a post and the comments on it are one card, so they count once)
+    const visibleNew = (keys) => { const v = viewCards(), fresh = new Set(keys); return v.list.filter(i => (v.cards.get(i.key) || [i.key]).some(k => fresh.has(k))).length; };
 
     try {
       const first = await Promise.race(quiet ? [all.then(() => "done")] : [all.then(() => "done"), settled, new Promise(r => setTimeout(r, REFRESH_WAIT, "late"))]);
@@ -1040,14 +1047,25 @@
 
   // ---------- Article state ----------
 
+  // The posts sharing a card with this one (itself included), and the card's row. Most cards hold one post.
+  const cardKey = (key) => S.leads.get(key) || key;
+  const cardItems = (key) => (S.cards.get(cardKey(key)) || [key]).map(k => S.items.get(k)).filter(Boolean);
+  const cardUnread = (key) => cardItems(key).some(i => !i.read);
+  const rowOf = (key) => document.querySelector('.post[data-key="' + CSS.escape(cardKey(key)) + '"]');
+
+  // A post and the comments shown with it are read (or unread) together
   function setRead(it, read) {
-    if (!it || it.read === read) return;
-    it.read = read;
-    it.readAt = Date.now();
-    if (read) S.keep.add(it.key);
-    saveItems([it]);
-    Account.itemChanged(it, "read");
-    const row = document.querySelector('.post[data-key="' + CSS.escape(it.key) + '"]');
+    if (!it) return;
+    const changed = [it, ...cardItems(it.key).filter(i => i.key !== it.key)].filter(i => i.read !== read);
+    if (!changed.length) return;
+    for (const i of changed) {
+      i.read = read;
+      i.readAt = Date.now();
+      if (read) S.keep.add(i.key);
+      Account.itemChanged(i, "read");
+    }
+    saveItems(changed);
+    const row = rowOf(it.key);
     if (row) {
       row.classList.toggle("unread", !read);
       const b = row.querySelector(".pact.read");
@@ -1080,11 +1098,12 @@
     const pods = S.view === "podcasts";
     // Podcasts: episodes you've started (or the one playing) stay; swipe one away to remove it
     const started = (i) => pods && ((i.pos > 5 && !i.watched) || (Pod.item && Pod.item.key === i.key));
-    const all = S.shown.map(k => S.items.get(k)).filter(Boolean);
+    const all = S.shown.flatMap(k => S.cards.get(k) || [k]).map(k => S.items.get(k)).filter(Boolean);
     const shown = all.filter(i => !started(i)), kept = all.length - shown.length;
     if (!shown.length) return toast(pods ? (kept ? "Only episodes in progress here. Swipe one to remove it." : "No episodes to clear") : "Nothing to clear here");
     const before = shown.map(i => ({ read: i.read, watched: i.watched, kept: S.keep.has(i.key) }));
     const wasShowingRead = !S.settings.unreadOnly;
+    const cleared = pods ? shown.length : S.shown.length;
     const changed = [];
     shown.forEach(i => {
       if (pods && !i.watched) { i.watched = true; changed.push(i); }
@@ -1095,7 +1114,7 @@
     saveItems(changed);
     renderFeeds();
     renderList(true);
-    toast("Cleared " + shown.length + (pods ? " episode" : " post") + (shown.length === 1 ? "" : "s") + (kept ? " · kept " + kept + " in progress" : ""), "Undo", () => {
+    toast("Cleared " + cleared + (pods ? " episode" : " post") + (cleared === 1 ? "" : "s") + (kept ? " · kept " + kept + " in progress" : ""), "Undo", () => {
       shown.forEach((i, n) => {
         i.watched = before[n].watched;
         if (i.read !== before[n].read) { i.read = before[n].read; i.readAt = Date.now(); Account.itemChanged(i, "read"); }
@@ -1117,6 +1136,7 @@
     const groupOf = new Map(S.feeds.map(f => [f.id, f.group || ""]));
     const pods = podFeeds();
     const homeHidden = groupOnlyFeeds();
+    const unread = [];
     for (const it of S.items.values()) {
       if (hide(it)) { c.hidden[it.feedId] = (c.hidden[it.feedId] || 0) + 1; continue; }
       if (it.star) c.starred++;
@@ -1127,14 +1147,20 @@
         continue;
       }
       if (!it.read && isVideo(it)) c.videos++;
-      if (!it.read) {
-        if (!homeHidden.has(it.feedId)) c.all++;
-        if (it.date > dayAgo) c.today++;
-        for (const [id, test] of smart) if (test(it)) c.smart[id] = (c.smart[id] || 0) + 1;
-        c.feeds[it.feedId] = (c.feeds[it.feedId] || 0) + 1;
-        const g = groupOf.get(it.feedId);
-        if (g) c.groups[g] = (c.groups[g] || 0) + 1;
-      }
+      if (!it.read) unread.push(it);
+    }
+    // A post and the comments on it are one card, so one unread post (on Home, in its group, on its feed's page)
+    const extra = (list, scope) => { const lead = foldTalks(list, scope).lead; return (it) => lead.has(it.key) && lead.get(it.key) !== it.key; };
+    const home = unread.filter(i => !homeHidden.has(i.feedId));
+    const inHome = extra(home), inGroup = extra(unread, i => groupOf.get(i.feedId) || i.feedId), inFeed = extra(unread, i => i.feedId);
+    for (const it of home) if (!inHome(it)) c.all++;
+    for (const it of unread) {
+      const g = groupOf.get(it.feedId);
+      if (g && !inGroup(it)) c.groups[g] = (c.groups[g] || 0) + 1;
+      if (inFeed(it)) continue;
+      if (it.date > dayAgo) c.today++;
+      for (const [id, test] of smart) if (test(it)) c.smart[id] = (c.smart[id] || 0) + 1;
+      c.feeds[it.feedId] = (c.feeds[it.feedId] || 0) + 1;
     }
     return c;
   }
@@ -1365,6 +1391,120 @@
     for (const b of document.querySelectorAll(".side .nav, .tabs [data-view]")) b.classList.toggle("active", b.dataset.view === S.view);
   }
 
+  // What this view shows, with each X conversation as one card. Starred and Read later keep every post on its own,
+  // since each was saved by itself.
+  function viewCards() {
+    const list = viewItems();
+    if (S.view === "podcasts" || S.view === "starred" || S.view === "later") return { list, cards: new Map(), lead: new Map() };
+    return foldTalks(list);
+  }
+
+  // ---------- X conversations ----------
+  // A post and the comments on it that are both in the list become one card, in the place of its newest post (its
+  // "lead", whose buttons the card has). Which post a comment answers comes from the X session (it.re) or from the
+  // lookup of its Nitter page (XR); until that's known the two stay apart. Comments on the same post share a card
+  // even when that post isn't in the list (already read, or by an account you don't follow).
+  // scope(it): only posts with the same answer may share a card.
+  const answers = (id, it) => (it && it.re) || ((XR.get(id) || {}).parent || {}).id || "";
+  const olderId = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+  function foldTalks(list, scope) {
+    const cards = new Map(), lead = new Map();
+    const xFeeds = new Set(S.feeds.filter(f => f.x).map(f => f.id));
+    const byId = new Map(), up = new Map();
+    for (const it of list) {
+      const id = xFeeds.has(it.feedId) && xPostId(it);
+      if (!id) continue;
+      const node = (scope ? scope(it) : "") + "/" + id, n = byId.get(node);
+      if (n) n.items.push(it); else byId.set(node, { id, items: [it] });
+    }
+    const top = (n) => { while (up.has(n)) n = up.get(n); return n; };
+    for (const [node, n] of byId) {
+      const pre = node.slice(0, node.lastIndexOf("/") + 1);
+      let id = n.id, it = n.items.find(i => i.re) || n.items[0];
+      // Up through the posts it answers, until one that's in the list (which does the rest itself)
+      for (let k = 0; k < 40; k++) {
+        const to = answers(id, it);
+        if (!to || to === id) break;
+        const a = top(pre + id), b = top(pre + to);
+        if (a !== b) up.set(a, b);
+        if (byId.has(pre + to)) break;
+        id = to; it = null;
+      }
+    }
+    const groups = new Map();
+    for (const [node, n] of byId) { const t = top(node); if (groups.has(t)) groups.get(t).push(n); else groups.set(t, [n]); }
+    for (const nodes of groups.values()) {
+      if (nodes.length < 2) continue;
+      nodes.sort((a, b) => olderId(a.id, b.id));
+      // The same post twice (its own account and a repost of it): the original first
+      const items = nodes.flatMap(n => n.items.sort((a, b) => isRepost(a) - isRepost(b)));
+      const key = nodes[nodes.length - 1].items[0].key;
+      cards.set(key, items.map(i => i.key));
+      items.forEach(i => lead.set(i.key, key));
+    }
+    if (!cards.size) return { list, cards, lead };
+    const out = [], put = new Set();
+    for (const it of list) {
+      const k = lead.get(it.key);
+      if (!k) { out.push(it); continue; }
+      // On Today, posts are in sections: the card stays in its own post's section
+      if (put.has(k) || (S.view === "today" && !scope && it.key !== k)) continue;
+      put.add(k);
+      out.push(S.items.get(k));
+    }
+    return { list: out, cards, lead };
+  }
+
+  // Look up which posts these new comments answer, and wait for it (not for long: what comes later joins its card then)
+  async function talksKnown(keys) {
+    if (!nitterOn()) return;
+    const ask = [];
+    for (const it of keys.map(k => S.items.get(k)).filter(Boolean).sort((a, b) => b.date - a.date)) {
+      const f = feedById(it.feedId), id = f && f.x && replyTo(it) && !it.re && xPostId(it);
+      if (!id || ask.length >= 40) continue;
+      xReply(id, f.x, "parent");
+      ask.push(id);
+    }
+    const end = Date.now() + 2500;
+    while (ask.some(id => xrWanted.has(id) || xrAsking.has(id)) && Date.now() < end) await new Promise(r => setTimeout(r, 100));
+  }
+
+  // Answers came in for these comments while the timeline is up: put each together with the post it's about, and
+  // keep what's on screen where it is
+  function joinTalks(ids) {
+    const ul = $("items"), tl = $("timeline");
+    if (S.view === "music" || S.view === "podcasts" || !S.shown.length || ul.querySelector(".player")) return;
+    const known = new Set(ids);
+    const list = S.shown.flatMap(k => (S.cards.get(k) || [k]).slice().reverse()).map(k => S.items.get(k)).filter(Boolean);
+    const v = S.view === "starred" || S.view === "later" ? { list, cards: new Map(), lead: new Map() } : foldTalks(list, () => "");
+    const rows = [...ul.querySelectorAll(".post")];
+    const redraw = new Set();
+    for (const it of v.list) {
+      const was = S.cards.get(it.key) || [it.key], now = v.cards.get(it.key) || [it.key];
+      if (was.length !== now.length || now.some(k => known.has(xPostId(S.items.get(k))))) redraw.add(it.key);
+    }
+    if (!redraw.size) return;
+    S.shown = v.list.map(i => i.key); S.cards = v.cards; S.leads = v.lead;
+    // The first post on screen that stays: it's put back where it was
+    const edge = tl.getBoundingClientRect().top;
+    const hold = tl.scrollTop > 0 ? rows.find(r => r.getBoundingClientRect().bottom > edge + 1 && cardKey(r.dataset.key) === r.dataset.key) : null;
+    const holdKey = hold && hold.dataset.key, at = hold && hold.getBoundingClientRect().top;
+    const placed = new Set();
+    for (const row of rows) {
+      const k = cardKey(row.dataset.key);
+      if (placed.has(k)) { readObserver.unobserve(row); row.remove(); continue; }
+      placed.add(k);
+      if (row.dataset.key === k && !redraw.has(k)) continue;
+      const fresh = itemRow(S.items.get(k));
+      row.replaceWith(fresh);
+      readObserver.unobserve(row);
+      readObserver.observe(fresh);
+    }
+    S.rendered = placed.size;
+    if (holdKey) { const row = rowOf(holdKey); if (row) tl.scrollTop += row.getBoundingClientRect().top - at; }
+    renderCounts();
+  }
+
   function viewItems() {
     const hide = hider();
     let list = [...S.items.values()].filter(i => !hide(i));
@@ -1417,7 +1557,8 @@
     if (S.view === "music") return;   // the Music tab draws itself (music.js)
     const ul = $("items");
     const top = keepScroll ? $("timeline").scrollTop : 0;
-    S.shown = viewItems().map(i => i.key);
+    const v = viewCards();
+    S.shown = v.list.map(i => i.key); S.cards = v.cards; S.leads = v.lead;
     S.rendered = 0;
     readObserver.disconnect();
     ul.textContent = "";
@@ -1585,10 +1726,43 @@
   // A post in the timeline: who and when, the text, a big picture or video, and actions
   function itemRow(it) {
     const f = feedById(it.feedId) || { title: "", url: "" };
-    const li = el("li", "post" + (it.read ? "" : " unread") + (it.star ? " starred" : "") + (it.key === S.current ? " active" : "") + (it.video ? " media" : "") + (isVideo(it) ? " video" : ""));
+    const unread = cardUnread(it.key);
+    const li = el("li", "post" + (unread ? " unread" : "") + (it.star ? " starred" : "") + (S.current && it.key === cardKey(S.current) ? " active" : "") + (it.video ? " media" : "") + (isVideo(it) ? " video" : ""));
     li.dataset.key = it.key;
     li.tabIndex = 0;
 
+    // A comment on a post: that post, then the comment, joined by a line (just a label until the post is found)
+    const talk = talkOf(it, f);
+    const end = talk && talk.steps ? drawTalk(li, it, f, talk) : null;
+    if (!end) {
+      li.append(postHead(it, f));
+      if (talk) { const rp = li.querySelector(".repost"); if (rp) rp.after(talkLabel(talk)); else li.prepend(talkLabel(talk)); }
+      postBody(li, it, f);
+    }
+    if (it.note || (it.tags && it.tags.length)) (end || li).append(noteEl(it));
+
+    const acts = el("div", "pactions");
+    const star = actionBtn("star", "star", it.star ? "Unstar" : "Star");
+    star.setAttribute("aria-pressed", it.star);
+    const later = actionBtn("later", "later", it.later ? "Remove from Read later" : "Read later");
+    later.setAttribute("aria-pressed", !!it.later);
+    acts.append(star, later, actionBtn("share", "share", "Share"));
+    if (it.link) {
+      const a = el("a", "pact open");
+      a.href = viewLink(it.link, f); a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.innerHTML = ICONS.open;
+      a.title = "Open on " + (host(a.href) || "the site");
+      a.setAttribute("aria-label", a.title);
+      acts.append(a);
+    }
+    acts.append(el("span", "grow"), actionBtn("read", "read", unread ? "Mark read" : "Mark unread"));
+    (end || li).append(acts);
+    return li;
+  }
+
+  // Who wrote a post, its handle and when; a repost carries its "↻ @account reposted" line on top
+  function postHead(it, f) {
+    const frag = document.createDocumentFragment();
     const head = el("div", "phead");
     const who = el("div", "who");
     // A repost: the original account's picture, name and handle, with "↻ @you-follow reposted" above
@@ -1603,8 +1777,7 @@
     const sub = el("span", "psub");
     const handle = rp ? "@" + rp : f.x ? (/^@\w+$/.test(it.author || "") ? it.author : "@" + f.x) : it.author && it.author !== f.title ? it.author : "";
     if (f.x && isRepost(it)) {
-      const rp = el("div", "repost", "↻ @" + f.x + " reposted");
-      li.append(rp);
+      frag.append(el("div", "repost", "↻ @" + f.x + " reposted"));
     }
     if (f.priority && S.view !== "feed:" + f.id) sub.append(el("span", "prio", "Priority"), el("span", "dot", "·"));
     if (handle) sub.append(el("span", "handle", handle), el("span", "dot", "·"));
@@ -1614,11 +1787,12 @@
     if (rp) { const a = el("a", "rpface"); a.href = "https://x.com/" + rp; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = rp; a.append(face); face = a; }
     else { face.dataset.view = "feed:" + f.id; if (f.x) face.dataset.xh = f.x; }
     head.append(face, who, el("span", "udot"));
-    li.append(head);
-    // A reply says so; a repost might be one too, which the feed doesn't tell (looked up)
-    if (f.x && replyTo(it)) li.append(replyEl(replyTo(it), false, f.x));
-    else if (f.x && rp) li.append(replySlot("label", xPostId(it), rp));
+    frag.append(head);
+    return frag;
+  }
 
+  // A post's text, poll, pictures or video, and the post it quotes
+  function postBody(li, it, f) {
     // Short posts (X, Mastodon…) repeat their text as the title: show the text once
     const text = Parse.plain(it.html, 600);
     const micro = isMicro(it, f, text);
@@ -1661,26 +1835,171 @@
       li.append(box);
     }
 
-    if (it.quote) li.append(quoteEl(it, false, textOnly));
-    if (it.note || (it.tags && it.tags.length)) li.append(noteEl(it));
+    if (it.quote) li.append(quoteStrip(it, textOnly));
+  }
 
-    const acts = el("div", "pactions");
-    const star = actionBtn("star", "star", it.star ? "Unstar" : "Star");
-    star.setAttribute("aria-pressed", it.star);
-    const later = actionBtn("later", "later", it.later ? "Remove from Read later" : "Read later");
-    later.setAttribute("aria-pressed", !!it.later);
-    acts.append(star, later, actionBtn("share", "share", "Share"));
-    if (it.link) {
-      const a = el("a", "pact open");
-      a.href = viewLink(it.link, f); a.target = "_blank"; a.rel = "noopener noreferrer";
-      a.innerHTML = ICONS.open;
-      a.title = "Open on " + (host(a.href) || "the site");
-      a.setAttribute("aria-label", a.title);
-      acts.append(a);
+  // ---------- A post and the comments on it, as one card ----------
+  const TALK_ICONS = {
+    reply: '<svg viewBox="0 0 24 24"><path d="M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1"/></svg>',
+    add: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    quote: '<svg viewBox="0 0 24 24"><path d="M9.500 7C6.500 8 5 10.200 5 13.500V17h5v-5H7.500M18.500 7c-3 1-4.500 3.200-4.500 6.500V17h5v-5h-2.500"/></svg>'
+  };
+  const sameHandle = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  const openTalks = new Set();   // long conversations opened with "Show N more"
+
+  // The account behind an X post in the list (for a repost, the one that wrote it)
+  function authorOf(it, f) {
+    if (!isRepost(it)) return { handle: f.x, name: f.title, feed: f };
+    const h = repostOf(it), prof = xProfile(h);
+    return { handle: h, name: prof && prof.name ? prof.name : "@" + h, feed: repostFeed(h, prof) };
+  }
+
+  // The post a comment answers, for showing above it: the saved copy when you have it, else what the lookup found.
+  // null when it isn't known (yet), can't be read, or is by an account you blocked or has a muted word.
+  function answeredPost(it, f) {
+    const id = xPostId(it), who = isRepost(it) ? repostOf(it) : f.x;
+    const saved = (h, pid) => { const pf = h && xFollowed(h); return (pf && S.items.get(pf.id + "|x:" + pid)) || S.items.get(it.feedId + "|x:" + pid); };
+    let mine = it.re ? saved(replyTo(it), it.re) : null, p = null;
+    if (!mine) {
+      const r = xReply(id, who, "parent");
+      p = r && r.parent;
+      if (!p || p.unavailable || !p.handle) return null;
+      mine = p.id && saved(p.handle, p.id);
     }
-    acts.append(el("span", "grow"), actionBtn("read", "read", it.read ? "Mark unread" : "Mark read"));
-    li.append(acts);
-    return li;
+    if (mine) {
+      const a = authorOf(mine, feedById(mine.feedId) || f);
+      p = { handle: a.handle, name: a.name, feed: a.feed, id: xPostId(mine), date: mine.date, html: mine.html, image: mine.image, video: !!mine.video, key: mine.key };
+    } else {
+      const prof = xFollowed(p.handle) || xProfile(p.handle);
+      p = { ...p, name: p.name || (prof && (prof.title || prof.name)) || "@" + p.handle };
+      p.feed = repostFeed(p.handle, { name: p.name, icon: prof && prof.icon });
+    }
+    if ((S.settings.xBlocked || []).some(h => sameHandle(h, p.handle))) return null;
+    const muted = words(S.settings.mutedWords), t = muted.length ? (p.name + " " + Parse.plain(p.html)).toLowerCase() : "";
+    return muted.some(w => t.includes(w)) ? null : p;
+  }
+
+  // What a card shows besides a single post: { parts: its posts, oldest first, above: the post the first one answers,
+  // label, steps: whether there's more than one post to show }. null for a post that isn't part of a conversation.
+  function talkOf(it, f) {
+    if (!f.x) return null;
+    const seen = new Set();
+    const parts = cardItems(it.key).filter(i => { const id = xPostId(i); return !seen.has(id) && seen.add(id); });
+    if (!parts.length) parts.push(it);
+    const first = parts[0], ff = feedById(first.feedId) || f;
+    const known = XR.get(xPostId(first));
+    // A reply says so in its title; a repost might be one too, which the feed doesn't tell (looked up)
+    if (isRepost(first)) xReply(xPostId(first), repostOf(first));
+    const to = replyTo(first) || (known && known.to) || "";
+    const isAnswer = !!to || !!first.re;
+    if (!isAnswer && parts.length < 2) return null;
+    const above = isAnswer ? answeredPost(first, ff) : null;
+    const authors = parts.map(i => authorOf(i, feedById(i.feedId) || f));
+    const op = above ? above.handle : isAnswer ? to : authors[0].handle;
+    const who = new Map();
+    (isAnswer ? authors : authors.slice(1)).forEach(a => { if (!sameHandle(a.handle, op)) who.set(a.handle.toLowerCase(), a); });
+    return { parts, authors, above, op, who: [...who.values()], self: authors[authors.length - 1], repost: isRepost(it) ? f.x : "", steps: !!above || parts.length > 1 };
+  }
+
+  // The card's first line: "Maya replied", "Maya and Owen replied", "Culture Crave added to their post"
+  function talkLabel(t) {
+    const row = el("div", "talklabel");
+    const bold = (a) => { const b = el("b", null, a.name); b.dataset.xh = a.handle; return b; };
+    if (!t.who.length) { row.innerHTML = TALK_ICONS.add; row.append(el("span")); row.lastChild.append(bold(t.self), " added to their post"); }
+    else {
+      row.innerHTML = TALK_ICONS.reply;
+      const s = el("span");
+      s.append(bold(t.who[0]));
+      if (t.who.length === 2) s.append(" and ", bold(t.who[1]));
+      else if (t.who.length > 2) s.append(" and " + (t.who.length - 1) + " others");
+      s.append(" replied");
+      // The post itself isn't shown: at least say whose it is
+      if (!t.above && !t.steps && t.op) { const a = el("a", null, "@" + t.op); a.href = "https://x.com/" + t.op; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = t.op; s.append(" to ", a); }
+      row.append(s);
+    }
+    return row;
+  }
+
+  // One post of a conversation: the picture with the line running down from it, and the post beside it
+  function talkStep(o) {
+    const step = el("div", "step" + (o.cls ? " " + o.cls : ""));
+    const rail = el("div", "rail");
+    const face = avatar(o.feed, o.small ? "small" : "");
+    face.dataset.xh = o.handle;
+    rail.append(face);
+    const body = el("div", "sbody"), head = el("div", "shead");
+    const name = el("button", "pname", o.name);
+    name.type = "button"; name.dataset.xh = o.handle;
+    head.append(name);
+    if (o.verb) head.append(el("span", "verb", o.verb));
+    const sub = el("span", "psub");
+    if (o.prio) sub.append(el("span", "prio", "Priority"), el("span", "dot", "·"));
+    if (!o.verb) sub.append(el("span", "handle", "@" + o.handle));
+    if (o.date) {
+      const time = el("time", null, ago(o.date));
+      time.dateTime = new Date(o.date).toISOString();
+      time.title = new Date(o.date).toLocaleString();
+      if (!o.verb) sub.append(el("span", "dot", "·"));
+      sub.append(time);
+    }
+    if (o.star) { const st = el("span", "pstar", "★"); st.title = "Starred"; sub.append(st); }
+    head.append(sub);
+    body.append(head);
+    step.append(rail, body);
+    return step;
+  }
+
+  // Draws a conversation into its card; returns where the card's buttons go (under its newest post)
+  function drawTalk(li, it, f, t) {
+    li.classList.add("talk");
+    if (t.repost) li.append(el("div", "repost", "↻ @" + t.repost + " reposted"));
+    const label = talkLabel(t);
+    label.append(el("span", "grow"), el("span", "udot"));
+    li.append(label);
+    let before = "";
+    // The post it's about, when it isn't one of the new ones: short and quiet, since it's only there for context
+    if (t.above) {
+      const p = t.above, step = talkStep({ cls: "above", small: true, feed: p.feed, name: p.name, handle: p.handle, date: p.date });
+      step.dataset.above = "1";
+      const row = el("div", "abody"), text = Parse.plain(p.html, 300);
+      row.append(el("p", "ptext", text || (p.video ? "Video" : p.image ? "Picture" : "Post")));
+      if (p.image && !(f.filters && f.filters.textOnly)) row.append(thumbEl(p.image, p.video));
+      step.lastChild.append(row);
+      li.append(step);
+      before = p.handle;
+    }
+    // A long thread: its start and its newest post, the rest on request
+    const all = t.parts.length, folded = all > 4 && !openTalks.has(t.parts[0].key);
+    let last = null;
+    t.parts.forEach((p, i) => {
+      if (folded && i > 1 && i < all - 1) {
+        if (i > 2) return;
+        const more = el("div", "step gap");
+        const b = el("button", "tlink talkmore", "Show " + (all - 3) + " more");
+        b.type = "button";
+        more.append(el("div", "rail"), el("div", "sbody"));
+        more.lastChild.append(b);
+        return li.append(more);
+      }
+      const pf = feedById(p.feedId) || f, a = t.authors[i], again = sameHandle(a.handle, before);
+      const step = talkStep({ small: again, verb: again ? "added" : "", feed: a.feed, name: a.name, handle: a.handle, date: p.date, prio: pf.priority && S.view !== "feed:" + pf.id && p.key === it.key, star: p.star && p.key !== it.key });
+      step.dataset.part = p.key;
+      last = step.lastChild;
+      postBody(last, p, pf);
+      li.append(step);
+      before = a.handle;
+    });
+    return last;
+  }
+
+  // A small square picture (▶ on a video); a picture that doesn't load goes away
+  function thumbEl(src, video) {
+    const box = el("span", "thumb"), img = el("img");
+    img.src = src; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
+    img.onerror = () => { if (video) img.remove(); else box.remove(); };
+    box.append(img);
+    if (video) box.append(el("span", "play", "▶"));
+    return box;
   }
 
   // A post's text for the timeline with its links kept: the post's own links, plus bare web addresses
@@ -1938,7 +2257,7 @@
     const prev = document.querySelector(".post.active");
     if (prev) prev.classList.remove("active");
     S.current = key;
-    const row = document.querySelector('.post[data-key="' + CSS.escape(key) + '"]');
+    const row = rowOf(key);
     if (row) { row.classList.add("active"); row.scrollIntoView({ block: "nearest" }); }
 
     const f = feedById(it.feedId) || { title: "" };
@@ -1991,6 +2310,8 @@
       if (!it.virtual && replyTo(it)) head.append(replyEl(replyTo(it), false, xh));
       else head.append(replySlot("label", xid, xh, false, f));
       if (replyTo(it) || rpOf) parentSlot = replySlot("parent", xid, xh, false, f);
+      // The X session said which post it answers, and you have it: no lookup needed
+      if (parentSlot && !parentSlot.firstChild && !it.virtual && it.re) { const p = answeredPost(it, f); if (p) parentSlot.append(parentEl(p, f)); }
     }
     else head.append(src, h, by);
     const content = el("div", "content");
@@ -2032,7 +2353,7 @@
     document.body.classList.add("reading");
     if (!fromHistory && !(history.state && history.state.article)) history.pushState({ article: key }, "");
     // Next: the post after this one in the timeline (none for a quoted post or the last one)
-    const at = S.shown.indexOf(S.current);
+    const at = S.shown.indexOf(cardKey(S.current));
     $("next-btn").hidden = at < 0 || at >= S.shown.length - 1;
     readProgress();
   }
@@ -2064,7 +2385,7 @@
   }
 
   function step(dir) {
-    const i = S.shown.indexOf(S.current);
+    const i = S.shown.indexOf(cardKey(S.current));
     const next = S.shown[i < 0 ? 0 : i + dir];
     if (!next) return;
     while (S.shown.indexOf(next) >= S.rendered) renderMore();
@@ -2412,8 +2733,8 @@
     awake();
     // Refresh the list row so it shows the new progress bar / "Watched"
     if (player.item) {
-      const row = document.querySelector('.post[data-key="' + CSS.escape(player.item.key) + '"]');
-      if (row) row.replaceWith(itemRow(player.item));
+      const row = rowOf(player.item.key);
+      if (row) row.replaceWith(itemRow(row.dataset.key === player.item.key ? player.item : S.items.get(row.dataset.key) || player.item));
     }
     player.frame = player.media = player.item = null;
   }
@@ -2949,6 +3270,7 @@
   // | { failed, at } (tried again after a day).
   const XR = new Map();
   const xrWanted = new Map();    // post id -> its account
+  const xrAsking = new Set();    // being looked up right now
   let xrBusy = false, xrTimer = 0;
   const xPostId = (it) => (/\/status\/(\d+)/.exec(it.link || "") || [])[1] || "";
   // need: "parent" or "poll" when that's wanted (answers saved before they were looked up don't have it)
@@ -2957,7 +3279,7 @@
     const r = XR.get(id);
     const stale = !r || (r.failed && Date.now() - r.at > 86400000) ||
       (!r.failed && ((need === "parent" && r.to && r.parent === undefined) || (need === "poll" && r.poll === undefined)));
-    if (stale && handle) { xrWanted.set(id, handle); clearTimeout(xrTimer); xrTimer = setTimeout(lookupReplies, 400); }
+    if (stale && handle && !xrAsking.has(id)) { xrWanted.set(id, handle); clearTimeout(xrTimer); xrTimer = setTimeout(lookupReplies, 400); }
     return r && !r.failed ? r : null;
   }
   async function lookupReplies() {
@@ -2965,7 +3287,7 @@
     xrBusy = true;
     const ids = [...xrWanted.keys()].slice(0, 40);
     const who = ids.map(id => xrWanted.get(id));
-    ids.forEach(id => xrWanted.delete(id));
+    ids.forEach(id => { xrWanted.delete(id); xrAsking.add(id); });
     try {
       const hosts = await nitterHosts();
       const urls = ids.map((id, i) => "https://" + hosts[i % Math.min(3, hosts.length)] + "/" + who[i] + "/status/" + id);
@@ -2975,12 +3297,14 @@
         const entry = t ? { to: t.to[0] || "", parent: t.parent, poll: t.poll, at: Date.now() } : { failed: true, at: Date.now() };
         XR.set(ids[i], entry);
         if (!entry.failed) fillReplySlots(ids[i], entry);
+        xrAsking.delete(ids[i]);
       });
+      joinTalks(ids.filter(id => (XR.get(id) || {}).to));
       // Kept for good, but not without end: the oldest answers go first
       if (XR.size > 3000) [...XR.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, XR.size - 3000).forEach(([k]) => XR.delete(k));
       Store.set("xreplies", Object.fromEntries(XR));
     } catch (e) { /* offline: try again next time */ }
-    finally { xrBusy = false; if (xrWanted.size) xrTimer = setTimeout(lookupReplies, 400); }
+    finally { ids.forEach(id => xrAsking.delete(id)); xrBusy = false; if (xrWanted.size) xrTimer = setTimeout(lookupReplies, 400); }
   }
 
   // A place for "Comment on @…'s post" (or the post it answers), filled now if it's known or once it's looked up
@@ -2989,7 +3313,7 @@
     slot.dataset.rslot = id; slot.dataset.kind = kind; slot.dataset.own = handle;
     if (plain) slot.dataset.plain = "1";
     if (f) slot.dataset.feed = f.id;
-    const r = xReply(id, handle, kind === "label" ? "" : kind);
+    const r = xReply(id, handle, kind === "label" || kind === "quoted" ? "" : kind);
     if (r) fillSlot(slot, r);
     return slot;
   }
@@ -2997,6 +3321,7 @@
     if (slot.firstChild) return;
     if (slot.dataset.kind === "parent") { if (r.parent) slot.append(parentEl(r.parent, feedById(slot.dataset.feed))); }
     else if (slot.dataset.kind === "poll") { if (r.poll) { slot.append(pollEl(r.poll, true)); if (later) renderList(true); } }
+    else if (slot.dataset.kind === "quoted") { if (r.to) slot.append("· reply to @" + r.to); }
     else if (r.to) slot.append(replyEl(r.to, !!slot.dataset.plain, slot.dataset.own));
   }
   function fillReplySlots(id, r) {
@@ -3072,6 +3397,31 @@
     if (poll.status) info.push(poll.status);
     box.append(el("div", "pollinfo", "📊 Poll · " + info.join(" · ")));
     return box;
+  }
+
+  // A quoted post in the timeline: one small strip, so it reads as part of the post quoting it and not as a post of
+  // its own. Tapping it opens the quoted post, whole.
+  function quoteStrip(it, textOnly) {
+    const q = it.quote;
+    const card = el("div", "quote strip");
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", "Open the quoted post");
+    if (q.image && !textOnly) card.append(thumbEl(q.image, q.video));
+    const box = el("div", "qbox"), line = el("div", "qline");
+    line.innerHTML = TALK_ICONS.quote;
+    const prof = q.handle && !q.name ? xProfile(q.handle) : null;
+    const name = el("b", null, q.name || (prof && prof.name) || "@" + q.handle);
+    if (q.handle) name.dataset.xh = q.handle;
+    line.append(el("span", "qwho"));
+    line.lastChild.append("Quoting ", name);
+    // A quoted comment (a reply to someone's post) says so; the feed doesn't tell, so it's looked up once
+    if (q.id) line.append(replySlot("quoted", q.id, q.handle, true));
+    box.append(line);
+    const text = Parse.plain(q.html, 200).replace(/\s+/g, " ");
+    box.append(el("div", "qsnip", (q.poll ? "📊 " : "") + (text || (q.poll ? "Poll" : q.video ? "Video" : q.image ? "Picture" : "Post"))));
+    card.append(box);
+    return card;
   }
 
   // A quoted post, framed like on X: its account (picture, name, @handle), text and picture or video.
@@ -3311,6 +3661,28 @@
       read: true,
       poll: q.poll || null,
       quoteAuthor: { handle: q.handle, name: q.name, id: q.id }
+    });
+  }
+
+  // The post a comment answers, opened from its card: yours if you have it, else on its own like a quoted post
+  function openAbove(it) {
+    const t = talkOf(it, feedById(it.feedId) || {}), p = t && t.above;
+    if (!p) return openArticle(it.key);
+    if (p.key && S.items.has(p.key)) return openArticle(p.key);
+    openArticle({
+      virtual: true,
+      key: "above:" + (p.id || it.key),
+      feedId: it.feedId,
+      id: "x:" + p.id,
+      title: Parse.plain(p.html, 90) || "@" + p.handle,
+      link: p.id ? "https://x.com/" + p.handle + "/status/" + p.id : "https://x.com/" + p.handle,
+      date: p.date || 0,
+      author: "@" + p.handle,
+      html: p.html,
+      image: p.image,
+      video: p.video && p.id ? { kind: "x", id: p.id } : null,
+      read: true,
+      quoteAuthor: { handle: p.handle, name: p.name, id: p.id }
     });
   }
 
@@ -5088,7 +5460,11 @@
       if (e.target.closest(".podq")) return toggleQueue(it);
       return podPlay(it);
     }
-    if (e.target.closest(".quote")) return openQuote(it);
+    // In a conversation, the post that was tapped; the buttons are its newest post's
+    const step = e.target.closest(".step");
+    const on = (step && S.items.get(step.dataset.part)) || it;
+    if (e.target.closest(".talkmore")) { openTalks.add(cardItems(it.key)[0].key); return redrawRow(it); }
+    if (e.target.closest(".quote")) return openQuote(on);
     if (e.target.closest("a, .player")) return;   // links and the player handle themselves
     const goto = e.target.closest("[data-view]");
     if (goto) return selectView(goto.dataset.view);
@@ -5096,14 +5472,15 @@
     if (act) {
       if (act.classList.contains("star")) setStar(it, !it.star);
       else if (act.classList.contains("later")) setLater(it, !it.later, true);
-      else if (act.classList.contains("read")) setRead(it, !it.read);
+      else if (act.classList.contains("read")) setRead(it, cardUnread(it.key));
       else if (act.classList.contains("share")) share(it);
       return;
     }
     const cell = e.target.closest(".pgallery .cell");
-    if (cell) return openLightbox(gallery(it), +cell.dataset.i);
-    if (e.target.closest(".pmedia.playable, .pmedia.audio")) return playInline(li, it);
-    openArticle(it.key);
+    if (cell) return openLightbox(gallery(on), +cell.dataset.i);
+    if (e.target.closest(".pmedia.playable, .pmedia.audio")) return playInline(step || li, on);
+    if (step && step.dataset.above) return openAbove(on);
+    openArticle(on.key);
   });
   $("top").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) selectView(b.dataset.view); });
   $("items").addEventListener("keydown", (e) => { const li = e.target.closest(".post"); if (li && e.key === "Enter") openArticle(li.dataset.key); });
@@ -5393,8 +5770,8 @@
     itemsUpdated(list) {
       saveItems(list);
       for (const it of list) {
-        const row = document.querySelector('.post[data-key="' + CSS.escape(it.key) + '"]');
-        if (row) row.classList.toggle("unread", !it.read);
+        const row = rowOf(it.key);
+        if (row) row.classList.toggle("unread", cardUnread(it.key));
       }
       renderFeeds();
     },

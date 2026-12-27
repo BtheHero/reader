@@ -60,6 +60,16 @@ post in the timeline without going back to it.
 
 - Links in posts are clickable in the timeline (the post's own links and bare web addresses; for X accounts also
   @mentions and #hashtags). X reposts are labelled "↻ @account reposted".
+- **X comments and threads:** a comment is shown with the post it answers above it, joined by a line, and a first line
+  that says what it is ("Maya replied", "Culture Crave added to their post"). A post and the comments on it that are
+  both new are one card, never the post and then the post again with its comment; they count as one, and are read
+  together. If you'd already read the post, a later comment brings it back in short (two lines and a small picture).
+  Threads of more than four posts show the start and the newest, with "Show N more". The card's buttons act on its
+  newest post; tap any post in it to open that one. Starred and Read later keep each saved post on its own.
+  The feed doesn't say which post a comment answers: the X session does, otherwise its Nitter page is looked up once
+  (after a refresh, for up to 2.5 seconds; an answer that takes longer joins the two when it arrives). If it can't be
+  found, the comment stands alone, labelled.
+- **Quoted posts** are one small strip in the timeline ("Quoting Low Tide Film"); tap it for the whole post.
 - **X account card:** tap any X account's name or picture (a post's account, a reposted or quoted one, an @mention) for
   its card: picture, banner, bio, location, website, following / followers / posts, with **Follow** (or **See posts**
   when you follow it), **Block** and **Open on X**. The bio and counts come from the account's Nitter page (one fetcher
