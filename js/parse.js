@@ -479,6 +479,40 @@ const Parse = (() => {
     };
   }
 
+  // An X account's profile, from X's user object -> what its card shows (the same fields as a Nitter profile page).
+  // X moves accounts from an older layout (all in "legacy") to a newer one (profile_bio, relationship_counts…): both are read.
+  function xAccount(u) {
+    const L = (u && u.legacy) || {}, core = (u && u.core) || {};
+    const handle = core.screen_name || L.screen_name;
+    if (!handle) return null;
+    const first = (...v) => v.find(x => x != null && x !== "");
+    const text = (v) => decodeEntities(String(v || "").replace(/</g, "&lt;")).trim();
+    const num = (...v) => { const n = first(...v); return n == null || isNaN(n) ? "" : Number(n).toLocaleString("en-US"); };
+    const ents = (u.profile_bio && u.profile_bio.entities) || L.entities || {};
+    const links = (e) => (e && e.urls) || [];
+    let bio = first(u.profile_bio && u.profile_bio.description, L.description) || "";
+    for (const l of links(ents.description)) if (l.url && l.expanded_url) bio = bio.split(l.url).join(l.expanded_url);
+    const link = links(ents.url)[0] || links(L.entities && L.entities.url)[0] || {};
+    const site = first(link.expanded_url, u.website && u.website.url, u.websites && u.websites.url, L.url) || "";
+    const made = new Date(first(core.created_at, L.created_at) || NaN);
+    const pic = (u.avatar && u.avatar.image_url) || L.profile_image_url_https || "";
+    const banner = (u.banner && u.banner.image_url) || L.profile_banner_url || "";
+    const place = u.location && typeof u.location === "object" ? u.location.location : u.location;
+    const rel = u.relationship_counts || {}, tw = u.tweet_counts || {};
+    return {
+      name: text(core.name || L.name),
+      bio: text(bio),
+      followers: num(rel.followers, L.followers_count),
+      following: num(rel.following, L.friends_count),
+      posts: num(tw.tweets, L.statuses_count),
+      location: text(first(place, L.location)),
+      website: /^https?:\/\//i.test(site) ? site : "",
+      joined: isNaN(made) ? "" : "Joined " + made.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" }),
+      icon: pic.replace(/_normal(\.\w+)$/, "_400x400$1"),
+      banner: /\/profile_banners\/\d+\/\d+$/.test(banner) ? banner + "/1500x500" : banner
+    };
+  }
+
   // What X's answer looks like, for when no posts could be read from it: its structure and counts only
   // (no text from the posts), to help fix BT Feeder when X changes things
   function xTimelineShape(data) {
@@ -936,5 +970,5 @@ const Parse = (() => {
     return { to, parent, poll };
   }
 
-  return { xName, discordPosts, xTimeline, xTimelineShape, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
+  return { xName, discordPosts, xTimeline, xTimelineShape, xAccount, parseFeed, language, parseDate, images, nitterVideo, nitterThread, discover, redditFeed, redditify, isReddit, youtubeFeed, youtubeVideo, xUser, xify, guesses, sanitize, plain, escapeHtml, parseOpml, buildOpml, absolute };
 })();

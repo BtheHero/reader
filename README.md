@@ -72,8 +72,9 @@ post in the timeline without going back to it.
 - **Quoted posts** are one small strip in the timeline ("Quoting Low Tide Film"); tap it for the whole post.
 - **X account card:** tap any X account's name or picture (a post's account, a reposted or quoted one, an @mention) for
   its card: picture, banner, bio, location, website, following / followers / posts, with **Follow** (or **See posts**
-  when you follow it), **Block** and **Open on X**. The bio and counts come from the account's Nitter page (one fetcher
-  request, three servers tried, kept for a day). Blocking hides its reposts and the posts quoting it (unblock on the
+  when you follow it), **Block** and **Open on X**. The bio and counts come from your X session when it's set up (one
+  request to X), else from the account's Nitter page (one fetcher request, three servers tried). They're kept for a
+  day; if they can't be loaded, the card says why. Blocking hides its reposts and the posts quoting it (unblock on the
   card or under "Blocked accounts" in the menu).
 - **Filters** (per feed, in its Edit dialog): hide posts containing words, only show posts containing words, only
   posts with pictures or video, and for X accounts hide reposts / replies. A feed can also be set to "Text only", which hides its pictures and videos. Hidden posts don't count as unread; the
@@ -335,7 +336,7 @@ account (`auth_token` and `ct0`, from a computer's browser: F12 → Application 
   too, before Nitter, so new accounts can be found while Nitter is down.
 - **Switching sources off:** Settings → Sources lists the ways X accounts are read, numbered in the order they're tried (X session, Nitter, Discord backup), with switches for Nitter and (once Discord is set up) the Discord backup. With
   Nitter off, X accounts are read and found only with the X session (then Discord), X links open on x.com, and the
-  extras that only Nitter gives (account cards' bios, reply labels, video lookups for older posts) are skipped.
+  extras that only Nitter gives (reply labels, video lookups for older posts) are skipped.
   Pausing Discord keeps its bot token and channels.
 - **Same posts, no duplicates:** `Parse.xTimeline` turns X's answer into Nitter's markup (text, pictures, quotes, polls,
   reposts, replies), keyed by X post id. Videos and GIFs come with their file, so they play without Nitter.
