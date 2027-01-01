@@ -252,11 +252,12 @@
     return { left, issue };
   }
 
-  // One call to functions/xapi.js; onUser gets each account's answer as it arrives
-  async function xapiCall(auth, users, onUser) {
+  // One call to functions/xapi.js; onUser gets each account's answer as it arrives: its posts, or with
+  // what = "profile" its profile
+  async function xapiCall(auth, users, onUser, what) {
     let res;
     try {
-      res = await fetch(XAPI, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auth: auth.token, ct0: auth.ct0, users }) });
+      res = await fetch(XAPI, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auth: auth.token, ct0: auth.ct0, users, what }) });
     } catch (e) { throw new Error(navigator.onLine === false ? "you're offline" : "couldn't reach the X reader"); }
     if (res.status === 404) throw new Error("the X reader isn't available here (it runs on Cloudflare Pages)");
     if (!/ndjson/.test(res.headers.get("Content-Type") || "")) { const d = await res.json().catch(() => null); throw new Error((d && d.error) || "the X reader answered " + res.status); }
@@ -3463,12 +3464,33 @@
   // quoting it, everywhere; unblock here or from the menu.
   let holdTimer = 0, holdAt = null, heldUntil = 0;
   const xFollowed = (h) => S.feeds.find(f => f.x && f.x.toLowerCase() === h.toLowerCase());
-  const XB = new Map();          // handle (lower case) -> { bio, followers, following, posts, joined, location, website, banner, icon, name, at } | { failed, at }
+  const XB = new Map();          // handle (lower case) -> { bio, followers, following, posts, joined, location, website, banner, icon, name, at } | { failed: why, at }
 
+  // Through your X session first when it's set up, then the account's Nitter page. Kept for a day; a failure for
+  // five minutes.
   async function xBio(h) {
     const k = h.toLowerCase(), had = XB.get(k);
-    if (had && Date.now() - had.at < (had.failed ? 3600000 : 86400000)) return had.failed ? null : had;
-    if (!nitterOn()) return null;
+    if (had && Date.now() - had.at < (had.failed ? 300000 : 86400000)) return had;
+    let got = null, why = "", asked = nitterOn();
+    if (xSessionOn()) {
+      if (Date.now() < xPause) why = xPauseWhy || "the X session is paused for now";
+      else {
+        let r = null;
+        asked = true;
+        try { await xapiCall(S.settings.xAuth, [{ handle: h, id: "" }], (x) => { r = x; }, "profile"); }
+        catch (e) { why = e.message; }
+        if (r && r.ok) { got = Parse.xAccount(r.body); if (!got) why = "X's answer had no profile I could read"; }
+        else if (r) why = r.error || "";
+        if (r && r.status === 404) { const gone = { failed: why, at: Date.now() }; XB.set(k, gone); return gone; }
+      }
+    }
+    if (!got && nitterOn()) { got = await nitterBio(h); if (!got) why = why || "the Nitter servers didn't answer"; }
+    const res = got ? { ...got, at: Date.now() } : { failed: why || (xSessionOn() ? "X didn't answer" : "Nitter is off in Settings, and no X session is set up"), at: Date.now() };
+    if (asked) XB.set(k, res);
+    return res;
+  }
+
+  async function nitterBio(h) {
     const f = xFollowed(h);
     const hosts = [f ? host(f.url) : "", ...(await nitterHosts())].filter((x, i, a) => x && a.indexOf(x) === i).slice(0, 3);
     let got = null;
@@ -3476,7 +3498,6 @@
       const results = await fetchBatch(hosts.map(x => "https://" + x + "/" + h));
       for (let i = 0; i < results.length && !got; i++) if (results[i].ok) got = parseXBio(results[i].body, "https://" + hosts[i]);
     } catch (e) { /* offline */ }
-    XB.set(k, got ? { ...got, at: Date.now() } : { failed: true, at: Date.now() });
     return got;
   }
 
@@ -3510,8 +3531,9 @@
     const d = $("xprof-dialog");
     if (d.open && xpOpen === h) return;
     xpOpen = h;
-    const fill = (bio) => {
+    const fill = (found) => {
       if (xpOpen !== h) return;
+      const bio = found && !found.failed ? found : null;
       const prof = xProfile(h) || {}, followed = xFollowed(h);
       const blocked = (S.settings.xBlocked || []).some(b => b.toLowerCase() === h.toLowerCase());
       const name = (bio && bio.name) || prof.name || (followed && followed.title) || "@" + h;
@@ -3535,7 +3557,7 @@
         const stat = (n, label) => { if (!n) return; const s2 = el("span"); s2.append(el("b", null, n), " " + label); st.append(s2); };
         stat(bio.following, "Following"); stat(bio.followers, "Followers"); stat(bio.posts, "Posts");
         if (st.children.length) box.append(st);
-      } else box.append(el("p", "xp-loading", bio === null ? "Couldn't load the bio and follower count (the X servers didn't answer)." : "Loading bio and followers…"));
+      } else box.append(el("p", "xp-loading", found ? "Couldn't load the bio and follower count: " + found.failed.replace(/\.$/, "") + "." : "Loading bio and followers…"));
       const acts = el("div", "actions xp-acts");
       const follow = el("button", "btn primary", followed ? "See posts" : "Follow");
       follow.type = "button";

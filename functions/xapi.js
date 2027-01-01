@@ -7,6 +7,7 @@
 //     { "i": 0, "ok": true, "id": "11348282", "body": <X's timeline answer, passed on as it is> }
 //     { "i": 1, "ok": false, "status": 429, "error": "…" }
 //  plus a last line { "done": true, "ct0": "<new ct0 if X rotated it>", "limit": { "remaining", "reset" } }
+// With "what": "profile", each account's profile (bio, counts, banner…) instead of its posts: "body" is X's user object.
 //
 // X's answers are passed on without being parsed here (the browser does that), so a call stays well inside the
 // free plan's CPU time. The ids of X's internal requests change every few weeks: they're read from x.com's own
@@ -43,8 +44,8 @@ export async function onRequestPost({ request, waitUntil }) {
   const origin = request.headers.get("Origin");
   if (origin && new URL(origin).host !== new URL(request.url).host) return json({ ok: false, error: "Forbidden" }, 403);
 
-  let auth, ct0, users;
-  try { ({ auth, ct0, users } = await request.json()); } catch (e) { return json({ ok: false, error: "Expected JSON" }, 400); }
+  let auth, ct0, users, what;
+  try { ({ auth, ct0, users, what } = await request.json()); } catch (e) { return json({ ok: false, error: "Expected JSON" }, 400); }
   auth = String(auth || "").trim(); ct0 = String(ct0 || "").trim();
   if (!/^[0-9a-f]{20,64}$/i.test(auth)) return json({ ok: false, error: "That doesn't look like an auth_token cookie (letters a–f and digits)" }, 400);
   if (!/^[0-9a-f]{20,200}$/i.test(ct0)) return json({ ok: false, error: "That doesn't look like a ct0 cookie (letters a–f and digits)" }, 400);
@@ -67,7 +68,7 @@ export async function onRequestPost({ request, waitUntil }) {
           const i = next++;
           // The session itself was refused, or X wants a pause: the rest would fail the same way
           if (stop) { await line(JSON.stringify({ i, ok: false, status: stop.status, error: stop.error })); continue; }
-          const r = await readUser(users[i], session);
+          const r = await (what === "profile" ? readProfile : readUser)(users[i], session);
           if (r.ok) await line('{"i":' + i + ',"ok":true,"id":' + JSON.stringify(r.id) + ',"body":' + r.body + "}");
           else {
             await line(JSON.stringify({ i, ok: false, status: r.status, error: r.error }));
@@ -86,16 +87,28 @@ export async function onRequestPost({ request, waitUntil }) {
   return new Response(readable, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
+// An account by its name -> X's user object (its id, and all its profile shows)
+async function findUser(u, s) {
+  const r = await gql("UserByScreenName", { screen_name: u.handle }, s, { withAuxiliaryUserLabels: false });
+  if (!r.ok) return r;
+  let d;
+  try { d = JSON.parse(r.text); } catch (e) { return { ok: false, status: 502, error: "X sent something unexpected" }; }
+  const user = d && d.data && d.data.user && d.data.user.result;
+  if (!user || !user.rest_id) return { ok: false, status: 404, error: user && user.__typename === "UserUnavailable" ? "This account is suspended or unavailable" : "No such account on X" };
+  return { ok: true, user };
+}
+
+async function readProfile(u, s) {
+  const r = await findUser(u, s);
+  return r.ok ? { ok: true, id: r.user.rest_id, body: JSON.stringify(r.user) } : r;
+}
+
 async function readUser(u, s) {
   let id = u.id;
   if (!id) {
-    const r = await gql("UserByScreenName", { screen_name: u.handle }, s, { withAuxiliaryUserLabels: false });
-    if (!r.ok) return r;
-    let d;
-    try { d = JSON.parse(r.text); } catch (e) { return { ok: false, status: 502, error: "X sent something unexpected" }; }
-    const res = d && d.data && d.data.user && d.data.user.result;
-    if (!res || !res.rest_id) return { ok: false, status: 404, error: res && res.__typename === "UserUnavailable" ? "This account is suspended or unavailable" : "No such account on X" };
-    id = res.rest_id;
+    const found = await findUser(u, s);
+    if (!found.ok) return found;
+    id = found.user.rest_id;
   }
   const r = await gql("UserTweets", { userId: id, count: 20, includePromotedContent: false, withQuickPromoteEligibilityTweetFields: false, withVoice: true, withV2Timeline: true }, s, { withArticlePlainText: false });
   if (!r.ok) return r;
