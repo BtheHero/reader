@@ -319,7 +319,7 @@ const Account = (() => {
     if (!it.star) return fb.deleteDoc(ref);
     // The post's content travels with it (capped, Firestore documents hold up to 1 MB)
     const data = { key: it.key, feedId: it.feedId, id: it.id || "", title: it.title || "", link: it.link || "", date: it.date || 0, author: it.author || "",
-      html: (it.html || "").slice(0, 200000), image: it.image || "", video: it.video || null, note: it.note || "", tags: it.tags || [], starredAt: it.starredAt || Date.now() };
+      html: (it.html || "").slice(0, 200000), image: it.image || "", video: it.video || null, note: it.note || "", tags: it.tags || [], hl: it.hl || [], starredAt: it.starredAt || Date.now() };
     return fb.setDoc(ref, data);
   }
 

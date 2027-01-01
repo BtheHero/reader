@@ -11,25 +11,46 @@ Every push to `main` deploys. The feed fetcher is served at `/fetch` next to the
 
 ## Layout
 
-A social-style timeline: posts as cards (picture, name, time, text, big image or video, and star / share / open
-actions), a row of the feeds you follow at the top (ringed when they have unread posts), and a profile page per feed.
-Tapping a post opens it over the timeline; back returns to the same place. Videos and podcast episodes play right in
-the timeline. On phones there's a bottom tab bar (Home, Groups, ✓✓, Podcasts, Music); the accounts you follow open from
-the people button at the left of the top bar.
+A flat, social-style timeline: each post is the account's picture with its name, @handle (or site) and time, the text,
+then pictures, a video, a poll or a quote, with a thin line between posts. A blue dot marks a new post. Under it: star,
+read later, share, and **⋯** for everything else. One blue, white or near-black behind it (Settings → Theme, or You →
+Look). Tapping a post opens it over the timeline; Back returns to the same place. Videos play right in the timeline.
 
-### Top bar and tabs
+### Tabs
 
-- The **✓✓ button** marks everything in the current view as read and clears it from the timeline (in Podcasts:
-  marks the episodes played), with Undo. Refreshing is pull-down (or keep scrolling up at the top; `r` on a
-  keyboard).
-- The **Groups** tab (instead of Videos) shows one group's timeline at a time, with chips at the top to switch
-  groups; ⚙ chooses which groups appear there (all of them until you choose). The choice syncs with the account.
+On phones, five tabs at the bottom; on wider screens the same places are in the sidebar.
+
+- **Home:** everything, with a tab per group at the top (a dot on those with new posts). Settings → Reading → "Groups
+  on Home", or You → Groups, chooses which groups get one (all of them until you choose). The choice syncs. The bell
+  sets post alerts, + follows a feed.
+- **Explore:** search every post and account you have, Today, the accounts with new posts, saved searches, and
+  suggested feeds by topic.
+- **✓✓** marks everything in the current view as read and clears it from the timeline (in Podcasts: marks the episodes
+  played), with Undo. In Music it shuffles your songs. Refreshing is pull-down (or keep scrolling up at the top; `r` on
+  a keyboard).
+- **Listen:** Podcasts and Music, side by side.
+- **You:** your account, Starred, Read later, Highlights and notes, Groups, the accounts you follow, Look, Settings.
+
+### ⋯ on a post
+
+Listen, Translate, Show the full article, Highlight or add a note, **Who else posted about this**, alerts from the
+account, Hide this account for a while, Mark as read / unread, and Open on its site. An open post's ⋯ has the same.
+
+- **Who else posted about this** lists posts of other accounts within three days that link to the same page, are about
+  the same X post, or share enough of the words that are rare in those days' posts (`whoElse` in `js/app.js`). It's
+  worked out on the device when the menu opens, and the row is only there when something was found.
+
+### Account pages
+
+An account's picture, bio and followers (X accounts, see "X account card"), then its posts: all of them, read ones
+too. **Pictures** shows its pictures as a grid and **Videos** its videos. **Following** opens its settings (group,
+filters, unfollow), the bell its alerts, ⋯ searches its posts, hides it for a while or suggests feeds like it.
 
 ### Settings
 
 The ⚙ button opens Settings: your account, a search over every setting, quick switches (theme, hide read posts, mark
 read while scrolling, text previews), and one row per category, each its own page: **Reading** (article text with a
-live sample, timeline switches, Today, Groups tab), **Alerts & feed health**, **Filtering** (muted words as chips,
+live sample, timeline switches, Today, Groups on Home), **Alerts & feed health**, **Filtering** (muted words as chips,
 blocked accounts with Unblock, Shorts, feeds with their own filters), **Sources** (X, YouTube, Reddit, Telegram),
 **Podcasts & music** (sleep timer, skip silence, music bots), **Library & data** (starred, read later, liked songs,
 saved searches, OPML import / export, where your data is kept) and **App** (updates in the Android app). Rows show a
@@ -46,7 +67,8 @@ post in the timeline without going back to it.
   the sidebar). Opening a post also marks it read.
 - **Read posts leave at the next refresh:** read posts stay where they are while you scroll, and disappear when you
   refresh or reopen BT Feeder, so the timeline only holds what's new. The ◎ button in the top bar (or "Show read posts"
-  when you're caught up) shows them again; Starred always shows everything you starred.
+  when you're caught up) shows them again; on phones that's "Hide read posts" in Settings. Starred, account pages and a
+  search in Explore always show everything.
 - **Pull to refresh:** pull down at the top of the timeline (touch), or keep scrolling up at the top (mouse /
   trackpad). The refresh button does the same.
 - Each feed / account can be refreshed once every 30 minutes (`REFRESH_EVERY` in `js/app.js`); feeds refreshed more
@@ -59,23 +81,23 @@ post in the timeline without going back to it.
 ### Links, filters and groups
 
 - Links in posts are clickable in the timeline (the post's own links and bare web addresses; for X accounts also
-  @mentions and #hashtags). X reposts are labelled "↻ @account reposted".
-- **X comments and threads:** a comment is shown with the post it answers above it, joined by a line, and a first line
-  that says what it is ("Maya replied", "Culture Crave added to their post"). A post and the comments on it that are
+  @mentions and #hashtags). X reposts have "⇄ Name reposted" above them.
+- **X comments and threads:** a comment is shown with the post it answers above it, the two joined by a line; an
+  account adding to its own post shows as "Culture Crave added". A post and the comments on it that are
   both new are one card, never the post and then the post again with its comment; they count as one, and are read
   together. If you'd already read the post, a later comment brings it back in short (two lines and a small picture).
   Threads of more than four posts show the start and the newest, with "Show N more". The card's buttons act on its
   newest post; tap any post in it to open that one in the app (so does the post shown above a comment you've opened). Starred and Read later keep each saved post on its own.
   The feed doesn't say which post a comment answers: the X session does, otherwise its Nitter page is looked up once
   (after a refresh, for up to 2.5 seconds; an answer that takes longer joins the two when it arrives). If it can't be
-  found, the comment stands alone, labelled.
+  found, the comment stands alone, with "Replying to @account".
 - **Quoted posts** are one small strip in the timeline ("Quoting Low Tide Film"); tap it for the whole post.
 - **X account card:** tap any X account's name or picture (a post's account, a reposted or quoted one, an @mention) for
   its card: picture, banner, bio, location, website, following / followers / posts, with **Follow** (or **See posts**
   when you follow it), **Block** and **Open on X**. The bio and counts come from your X session when it's set up (one
   request to X), else from the account's Nitter page (one fetcher request, three servers tried). They're kept for a
   day; if they can't be loaded, the card says why. Blocking hides its reposts and the posts quoting it (unblock on the
-  card or under "Blocked accounts" in the menu).
+  card or in Settings → Filtering).
 - **Filters** (per feed, in its Edit dialog): hide posts containing words, only show posts containing words, only
   posts with pictures or video, and for X accounts hide reposts / replies. A feed can also be set to "Text only", which hides its pictures and videos. Hidden posts don't count as unread; the
   feed's profile shows how many are hidden.
@@ -84,26 +106,29 @@ post in the timeline without going back to it.
 
 ### Reading tools
 
-- **Full article:** many feeds only send a summary. "Load the full article" (under the title, in ⋯, or `f`) fetches the
+- **Full article:** many feeds only send a summary. "Load the full article" (under the title, "Show the full article" in ⋯, or `f`) fetches the
   page through the feed fetcher and keeps just the article, using Mozilla's Readability (`js/vendor/readability.js`,
   Apache-2.0, loaded the first time it's needed). The result is kept with the post. A feed can be set to "Always load
   the full article" in its Edit dialog.
-- **Read later** (bookmark on a post, in the open post's bar, or `b`): its own list in the menu and in Settings →
+- **Read later** (bookmark on a post, in the open post's bar, or `b`): its own list in You and in Settings →
   Library & data, newest saved first. Saved posts are never pruned.
 - **Listen** (speaker in the open post's bar, or `l`): reads the post aloud with the device's voice (Android's
   text-to-speech in the app, the browser's speech elsewhere). Stops when you leave the post.
+- **Highlights:** select text in an open post and tap **Highlight**. The passage stays marked, shows under the post in
+  the timeline, and is listed in You → Highlights and notes. Tap a mark to copy or remove it. Highlighting stars the
+  post, and highlights sync with the star.
 - **Translate** (⋯ or `t`): each paragraph through Google Translate into your device's language, straight from the
-  device (the fetcher if that fails). "Show original" puts it back.
+  device (the fetcher if that fails). "Show the original" puts it back.
 - **Text size and font** (⋯, or Settings → Reading): five sizes, serif or sans-serif, for open posts.
 
 ### Keeping up
 
-- **Today** (menu, or Settings → Reading): a digest of the last 24 hours, at most 3 posts per feed, grouped by group.
+- **Today** (Explore, or Settings → Reading): a digest of the last 24 hours, at most 3 posts per feed, grouped by group.
 - **Post alerts** (Settings → Alerts & feed health, or a feed's Edit dialog): a notification when chosen feeds post. In the
   Android app a background check (about every 15 minutes, `AlertJob.java`) fetches those feeds through the fetcher,
   even with the app closed; tapping the alert opens the feed. In a browser, alerts come while BT Feeder is open
   (a background tab counts), checking those feeds every 15 minutes.
-- **Snooze** a feed for a day, 3 days, a week or a month (its Edit dialog): its posts stay off your timelines (still on
+- **Hide an account for a while:** a day, 3 days, a week or a month (⋯ on a post or its page, or "Snooze" in its Edit dialog): its posts stay off your timelines (still on
   its own page) until then. Snoozed feeds show a "z" in the sidebar.
 - **Feed health** (Settings → Alerts & feed health): a count of feeds working, not loading and quiet for two months,
   then the ones to look at: **Retry** on a feed that fails to load, **Unfollow** on a quiet one (or tap it to edit it),
@@ -118,12 +143,13 @@ post in the timeline without going back to it.
   `og:image` / `twitter:image`), looked up once per post through `functions/og.js`. A picture shared by most of a
   feed's posts (the site's logo) is skipped. On for every feed; switch it off in a feed's Edit dialog. Not used for
   X, Reddit and YouTube, which have their own pictures.
-- **Suggested feeds** by topic in the Follow dialog, and "More like this" on a feed's page when it's one of them.
+- **Suggested feeds** by topic in Explore and the Follow dialog, and "Feeds like this" in ⋯ on a feed's page when it's
+  one of them.
 - **Follow from anywhere:** share a link to BT Feeder (Android's Share menu, or the installed web app's share target),
   or open `?follow=<address>`; the Follow dialog opens with it.
-- **Saved searches:** search, then "Save this search". Each one is a timeline in the menu (words separated by commas
+- **Saved searches:** search, then "Save this search". Each one is a timeline in Explore (words separated by commas
   match any of them), with an unread count; ⋯ renames, edits or removes it.
-- **Notes and tags on starred posts** (⋯ → note and tags): shown under the post, searchable, and synced with the star.
+- **Notes and tags on starred posts** (⋯ → Highlight or add a note): shown under the post, searchable, and synced with the star.
   Starred has a chip per tag.
 
 ### Player extras
@@ -200,7 +226,8 @@ The Firebase SDK (11.10.0) loads from www.gstatic.com only once someone signs in
   this goes against YouTube's terms, so leave it off in any Play Store version).
 - **Videos** view lists every video; **Shorts: Hidden** (bottom of the sidebar) hides YouTube Shorts everywhere.
 - **Back** (Android's back button or gesture, the browser's) closes whatever popup is open first (menus, questions,
-  an X account card…), then an open post, the Now playing screen, a music page, Settings; only then does it leave.
+  an X account card…), then an open post, the Now playing screen, a music page, Settings; then it walks back through the
+  pages you came from, to where you were on them, and to Home. Only from there does it leave.
 - **Wide view** (`w`, or the corners button) gives the article or video the whole window.
 - A video **pauses when you scroll it out of sight** (in the timeline or an open post), except in fullscreen.
 - **Live streams:** where you were in a live stream is kept, and once it's over its recording resumes from there
