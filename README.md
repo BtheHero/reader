@@ -31,6 +31,11 @@ On phones, five tabs at the bottom; on wider screens the same places are in the 
 - **Listen:** Podcasts and Music, side by side.
 - **You:** your account, Starred, Read later, Highlights and notes, Groups, the accounts you follow, Look, Settings.
 
+**Swipe left or right** to swap between the tabs at the top: All and your groups on Home, Podcasts and Music in Listen,
+Posts, Pictures and Videos on an account's page (`←` and `→` on a keyboard, on Home and account pages). Each Home tab
+stays where you left it. A swipe that starts at the very edge of the screen is the phone's own Back, rows that scroll
+sideways still scroll, and swiping an episode still removes it.
+
 ### ⋯ on a post
 
 Listen, Translate, Show the full article, Highlight or add a note, **Who else posted about this**, alerts from the
@@ -395,7 +400,7 @@ Nitter works, Discord isn't read at all.
   fixupx… The text, pictures and video come from the message's embed; the post's time from its X id. A repost
   goes to the account that reposted it when the message says "retweeted" / "reposted" and names that account.
 
-Keyboard: `w` wide view, `j`/`k` next/previous, `s` star, `m` read/unread, `o` open original, `r` refresh, `a` add feed, `/` search.
+Keyboard: `w` wide view, `j`/`k` next/previous, `s` star, `m` read/unread, `o` open original, `r` refresh, `a` add feed, `/` search, `←`/`→` previous/next tab.
 
 ## Local testing
 

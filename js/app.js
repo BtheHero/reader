@@ -1799,7 +1799,13 @@
         b.dataset.ptab = k;
         b.setAttribute("role", "tab");
         b.setAttribute("aria-selected", S.ptab === k);
-        b.onclick = () => { if (S.ptab === k) return; S.ptab = k; renderList(true); };
+        b.onclick = () => {
+          if (S.ptab === k) return;
+          const tl = $("timeline"), under = box.getBoundingClientRect().bottom - tl.getBoundingClientRect().top + tl.scrollTop, at = Math.min(tl.scrollTop, under);
+          S.ptab = k;
+          renderList(true);
+          tl.scrollTop = at;
+        };
         tabs.append(b);
       }
       top.append(tabs);
@@ -5075,13 +5081,18 @@
   // Listen opens on the one you used last, on this device
   const listenLast = () => { try { return localStorage.getItem("listen"); } catch (e) { return ""; } };
 
+  // All and the groups are each left where you were, for when you swap back to them
+  const places = new Map();
+
   function selectView(view) {
     if (view === "listen") view = listenLast() === "music" ? "music" : "podcasts";
     if (view === S.view && !document.body.classList.contains("insettings") && !document.body.classList.contains("reading")) { closeDrawer(); return view === "music" ? Music.show() : renderList(); }
+    if (isHome(S.view) && !S.query) places.set(S.view, { ...here(), kept: true });
+    const place = (v) => places.get(v) || { view: v };
     if (view === "all") trail.length = 0;
-    else if (isRoot(view)) { trail.length = 0; trail.push({ view: "all" }); }
+    else if (isRoot(view)) { trail.length = 0; trail.push(place("all")); }
     else if (view !== S.view && trail.length < 40) trail.push(here());
-    showView({ view });
+    showView(isHome(view) ? place(view) : { view });
     settleHistory();
   }
 
@@ -5117,9 +5128,10 @@
       if (to.top) {
         // Back where it was left: the same post at the same height (posts may have come in above it)
         const at = to.key ? S.shown.indexOf(cardKey(to.key)) : -1;
-        while (S.rendered < S.shown.length && (at >= 0 ? S.rendered <= at : tl.scrollHeight - tl.clientHeight < to.top)) renderMore();
+        while ((at >= 0 || !to.kept) && S.rendered < S.shown.length && (at >= 0 ? S.rendered <= at : tl.scrollHeight - tl.clientHeight < to.top)) renderMore();
         const row = at >= 0 && rowOf(to.key);
-        tl.scrollTop = to.top;
+        // (a Home tab whose post has gone since, after a refresh, starts at the top)
+        tl.scrollTop = row || !to.kept ? to.top : 0;
         if (row) tl.scrollTop += row.getBoundingClientRect().top - tl.getBoundingClientRect().top - to.off;
       }
     }
@@ -6140,6 +6152,78 @@
     wheelTimer = setTimeout(() => { wheelPull = 0; if (!S.refreshing) setPull(0, true); }, 350);
   }, { passive: true });
 
+  // ---------- Swap between the tabs at the top: swipe sideways, or ← and → ----------
+  // On Home that's All and the groups, in Listen Podcasts and Music, on an account's page Posts, Pictures and Videos.
+  // The posts follow the finger; far or fast enough, the next tab comes in, else they go back. Rows that scroll
+  // sideways themselves, players, and episodes (swiped away to remove them) keep their own gesture.
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  let swipe = null, swapping = false;
+  function topTabs() {
+    const row = S.view === "music" ? (Music.deep() ? null : $("m-viewtabs")) : viewFeed() ? $("top").querySelector(".tabrow") : $("viewtabs");
+    if (!row || row.hidden) return null;
+    const all = [...row.querySelectorAll('[role="tab"]')], i = all.findIndex(b => b.getAttribute("aria-selected") === "true");
+    return i < 0 ? null : { prev: all[i - 1], next: all[i + 1] };
+  }
+  // What moves: the list, or on an account's page only what's under its tabs
+  const swapParts = () => S.view === "music" ? [$("m-scroll")] : viewFeed() ? [$("items"), $("empty"), $("top").querySelector(".picgrid")].filter(Boolean) : [tl];
+  const shift = (parts, x) => parts.forEach(p => { p.style.transform = x ? "translateX(" + x + "px)" : ""; });
+  function slide(parts, from, to, ms, fade) {
+    if (calm.matches) return Promise.resolve();
+    return Promise.all(parts.map(p => p.animate([{ transform: "translateX(" + from + "px)", opacity: fade ? .2 : 1 }, { transform: "translateX(" + to + "px)", opacity: 1 }], { duration: ms, easing: "cubic-bezier(.2, .7, .3, 1)" }).finished.catch(() => {})));
+  }
+  async function swapTo(tab, dir, from) {
+    const w = innerWidth, old = swapParts();
+    swapping = true;
+    try {
+      shift(old, -dir * w);
+      await slide(old, from, -dir * w, 130);
+    } finally { shift(old, 0); swapping = false; }
+    tab.click();
+    slide(swapParts(), dir * w * .4, 0, 200, true);
+  }
+  function swipeStart(e) {
+    swipe = null;
+    const t = e.touches[0];
+    if (swapping || e.touches.length > 1 || t.clientX < 20 || t.clientX > innerWidth - 20) return;     // (the screen's edges: the phone's own Back)
+    if (e.target.closest(".post.pod, .player, iframe, video, input, .mbar")) return;
+    for (let n = e.target; n && n !== e.currentTarget; n = n.parentElement) if (n.scrollWidth > n.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(n).overflowX)) return;
+    const tabs = topTabs();
+    if (tabs) swipe = { x: t.clientX, y: t.clientY, at: e.timeStamp, dx: 0, on: false, tabs, view: S.view };
+  }
+  function swipeMove(e) {
+    if (!swipe) return;
+    if (e.touches.length > 1 || S.view !== swipe.view) return swipeEnd(null);
+    const dx = e.touches[0].clientX - swipe.x, dy = e.touches[0].clientY - swipe.y;
+    if (!swipe.on) {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      if (Math.abs(dx) < Math.abs(dy) * 1.4) { swipe = null; return; }
+      swipe.on = true;
+      swipe.parts = swapParts();
+      if (pull) { pull = null; setPull(0); }
+    }
+    swipe.dx = dx;
+    const to = dx < 0 ? swipe.tabs.next : swipe.tabs.prev;
+    shift(swipe.parts, to ? dx : dx * .2);        // nothing on that side: it gives a little
+    for (const b of [swipe.tabs.prev, swipe.tabs.next]) if (b) b.classList.toggle("to", b === to && Math.abs(dx) > innerWidth * .28);
+  }
+  function swipeEnd(e) {
+    const s = swipe;
+    swipe = null;
+    if (!s || !s.on) return;
+    const to = s.dx < 0 ? s.tabs.next : s.tabs.prev, far = Math.abs(s.dx), dir = s.dx < 0 ? 1 : -1;
+    for (const b of [s.tabs.prev, s.tabs.next]) if (b) b.classList.remove("to");
+    const fast = e && far > 40 && far / Math.max(1, e.timeStamp - s.at) > .45;
+    if (e && e.type === "touchend" && to && to.isConnected && (far > innerWidth * .28 || fast)) return swapTo(to, dir, s.dx);
+    shift(s.parts, 0);
+    slide(s.parts, to ? s.dx : s.dx * .2, 0, 180);
+  }
+  for (const sc of [tl, $("m-scroll")]) {
+    sc.addEventListener("touchstart", swipeStart, { passive: true });
+    sc.addEventListener("touchmove", swipeMove, { passive: true });
+    sc.addEventListener("touchend", swipeEnd);
+    sc.addEventListener("touchcancel", swipeEnd);
+  }
+
   // ---------- Read on scroll: a post you've seen and scrolled past counts as read ----------
   const onScreen = new Set();
   const readObserver = new IntersectionObserver((entries) => {
@@ -6220,6 +6304,11 @@
     switch (e.key) {
       case "j": case "ArrowDown": if (e.key === "j" || document.body.classList.contains("reading")) { step(1); e.preventDefault(); } break;
       case "k": case "ArrowUp": if (e.key === "k" || document.body.classList.contains("reading")) { step(-1); e.preventDefault(); } break;
+      case "ArrowLeft": case "ArrowRight": {
+        const tabs = !document.body.classList.contains("reading") && !document.body.classList.contains("insettings") && (isHome(S.view) || viewFeed()) && topTabs(), to = tabs && (e.key === "ArrowLeft" ? tabs.prev : tabs.next);
+        if (to) { to.click(); e.preventDefault(); }
+        break;
+      }
       case "s": if (it) setStar(it, !it.star); break;
       case "m": if (it) setRead(it, !it.read); break;
       case "b": if (it) setLater(it, !it.later, true); break;
