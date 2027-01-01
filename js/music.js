@@ -2318,6 +2318,8 @@ const Music = (() => {
       return false;
     },
     leave() { M.stack = []; },
+    // An album, artist… is open, or the player fills the screen
+    deep: () => M.nowOpen || (document.body.classList.contains("inmusic") && M.stack.length > 0),
     likedCount: () => songs().filter(t => t.liked).length,
     openTab(tab) { M.tab = tab; M.stack = []; if (M.query) { M.query = ""; $("m-q").value = ""; $("m-searchbox").hidden = true; } },
     nowPlaying() { const t = cur(); return t && M.url && !$("m-bar").hidden ? { id: t.id, title: t.title, sub: t.artist || "", playing: M.playing } : null; },

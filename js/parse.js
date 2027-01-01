@@ -445,7 +445,8 @@ const Parse = (() => {
       }
     }
     let profile = null;
-    const items = [];
+    const items = [], people = new Map();   // people: who wrote the reposted and quoted posts (name and picture)
+    const meet = (u) => { if (u && u.handle.toLowerCase() !== handle.toLowerCase()) people.set(u.handle.toLowerCase(), u); };
     for (const raw of results) {
       const t = unwrapTweet(raw);
       if (!t || !t.legacy) continue;
@@ -454,6 +455,9 @@ const Parse = (() => {
       const rt = unwrapTweet(t.legacy.retweeted_status_result && t.legacy.retweeted_status_result.result);
       const post = rt && rt.legacy ? rt : t;
       const who = xUserOf(post) || me || { handle, name: handle };
+      if (rt) meet(xUserOf(rt));
+      const quoted = unwrapTweet(post.quoted_status_result && post.quoted_status_result.result);
+      if (quoted) meet(xUserOf(quoted));
       const body = tweetHtml(post);
       const reply = post.legacy.in_reply_to_status_id_str && post.legacy.in_reply_to_screen_name;
       const text = plain(body.text);
@@ -475,7 +479,8 @@ const Parse = (() => {
       title: profile ? profile.name : "",
       siteUrl: "https://x.com/" + handle,
       icon: profile && profile.icon ? profile.icon : "",
-      items
+      items,
+      people: [...people.values()]
     };
   }
 

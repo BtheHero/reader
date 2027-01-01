@@ -30,7 +30,10 @@
     items: new Map(),        // key -> { key, feedId, id, title, link, date, author, html, image, video, read, star, seen, pos, dur, watched }
     settings: { theme: "system", unreadOnly: true, hideShorts: false, markOnScroll: true },
     keep: new Set(),         // posts read since the last refresh / launch: they stay in view until then
-    view: "all",             // "all" | "videos" | "starred" | "feed:<id>"
+    view: "all",             // "all", "group:<name>", "explore", "podcasts", "music", "you" (the tabs); "feed:<id>", "starred", "later",
+                             // "notes", "today", "smart:<id>", "who:<key>", "groups", "accounts" (pages over them)
+    tab: "all",              // the tab at the bottom the view belongs to
+    ptab: "posts",           // on an account's page: "posts", "pics" or "videos"
     query: "",
     current: null,           // key of the open article
     shown: [],               // keys in the list, in order
@@ -225,7 +228,7 @@
     const lim = S.xLimit;
     if (lim && Date.now() < lim.reset) use = list.slice(0, Math.max(0, lim.remaining - 2));
     const left = list.filter(f => !use.includes(f));
-    let issue = "";
+    let issue = "", met = false;
     for (let s = 0; s < use.length; s += 20) {
       const chunk = use.slice(s, s + 20), answered = new Set();
       try {
@@ -236,6 +239,7 @@
           const parsed = r.ok ? Parse.xTimeline(r.body, f.x) : null;
           if (parsed && parsed.items.length) {
             if (r.id) f.xid = r.id;
+            if (learnProfiles(parsed.people)) met = true;
             return done(f, { ok: true, parsed });
           }
           left.push(f);
@@ -249,6 +253,7 @@
       chunk.filter(f => !answered.has(f)).forEach(f => left.push(f));
       if (Date.now() < xPause) { left.push(...use.slice(s + 20)); break; }
     }
+    if (met) renderList(true);   // names and pictures for posts already in the list
     return { left, issue };
   }
 
@@ -501,7 +506,7 @@
   };
 
   // What a post keeps when its feed sends it again: read later, notes and tags, the full article fetched for it
-  const ITEM_KEEP = ["later", "laterAt", "note", "tags", "full", "fullFrom", "og"];
+  const ITEM_KEEP = ["later", "laterAt", "note", "tags", "hl", "full", "fullFrom", "og"];
 
   // Merge freshly parsed articles into a feed. Returns how many are new.
   function merge(feed, parsed) {
@@ -1131,7 +1136,7 @@
   // ---------- Rendering ----------
 
   function counts() {
-    const c = { all: 0, videos: 0, podcasts: 0, starred: 0, later: 0, today: 0, feeds: {}, groups: {}, hidden: {}, smart: {} };
+    const c = { all: 0, videos: 0, podcasts: 0, starred: 0, later: 0, notes: 0, today: 0, feeds: {}, groups: {}, hidden: {}, smart: {} };
     const smart = smartTests(), dayAgo = Date.now() - 86400000;
     const hide = hider();
     const groupOf = new Map(S.feeds.map(f => [f.id, f.group || ""]));
@@ -1142,6 +1147,7 @@
       if (hide(it)) { c.hidden[it.feedId] = (c.hidden[it.feedId] || 0) + 1; continue; }
       if (it.star) c.starred++;
       if (it.later) c.later++;
+      if (hasNotes(it)) c.notes++;
       const pf = pods.get(it.feedId);
       if (pf) {
         if (isPodItem(it, pf) && !it.read && !it.watched) { c.podcasts++; c.feeds[it.feedId] = (c.feeds[it.feedId] || 0) + 1; }
@@ -1224,9 +1230,8 @@
     $("count-later").textContent = c.later || "";
     $("count-today").textContent = c.today || "";
     for (const b of document.querySelectorAll("#smart-list .nav")) b.querySelector(".count").textContent = c.smart[b.dataset.view.slice(6)] || "";
-    const inGroups = tabGroups().reduce((n, g) => n + (c.groups[g] || 0), 0);
-    $("count-groups").textContent = inGroups || "";
-    $("tabcount-groups").textContent = !inGroups ? "" : inGroups > 99 ? "99+" : inGroups;
+    $("count-notes").textContent = c.notes || "";
+    for (const b of document.querySelectorAll("#viewtabs [data-view^='group:']")) b.classList.toggle("new", !!c.groups[b.dataset.view.slice(6)]);
     $("count-podcasts").textContent = c.podcasts || "";
     for (const li of document.querySelectorAll(".feed")) li.querySelector(".count").textContent = c.feeds[li.dataset.id] || "";
     for (const b of document.querySelectorAll('.ghead .nav')) b.querySelector(".count").textContent = c.groups[b.dataset.view.slice(6)] || "";
@@ -1245,7 +1250,8 @@
     img.loading = "lazy";
     img.referrerPolicy = "no-referrer";
     img.src = src;
-    img.onerror = () => { img.replaceWith(letterIcon(feed, cls)); };
+    // (what a tap on it opens goes along)
+    img.onerror = () => { const l = letterIcon(feed, cls); Object.assign(l.dataset, img.dataset); img.replaceWith(l); };
     return img;
   }
   const favicon = (feed) => avatar(feed, "fav");
@@ -1329,17 +1335,12 @@
     renderCounts();
   }
 
-  // The Groups tab: the groups you chose (all of them until you choose), and the one showing
+  // The groups with a tab on Home: the ones you chose (all of them until you choose)
   function tabGroups() {
     const all = groupNames();
     const chosen = S.settings.tabGroups;
     return Array.isArray(chosen) ? all.filter(g => chosen.includes(g)) : all;
   }
-  function currentGroup() {
-    const list = tabGroups();
-    return list.includes(S.settings.groupSel) ? S.settings.groupSel : list[0] || "";
-  }
-
   function openGroupsDialog() {
     const box = $("groups-choices");
     box.textContent = "";
@@ -1377,7 +1378,6 @@
     // (Renaming onto an existing group's name merges the two)
     for (const f of groupFeeds(g)) f.group = to;
     if (Array.isArray(S.settings.tabGroups)) S.settings.tabGroups = S.settings.tabGroups.map(x => x === g ? to : x).filter(Boolean);
-    if (S.settings.groupSel === g) S.settings.groupSel = to;
     saveSettings();
     if (S.settings.collapsed && S.settings.collapsed[g]) { delete S.settings.collapsed[g]; if (to) S.settings.collapsed[to] = true; saveSettings(); }
     saveFeeds();
@@ -1389,14 +1389,16 @@
   const hasFilters = (f) => !!f.filters && !!(f.filters.mute || f.filters.only || f.filters.noReposts || f.filters.noReplies || f.filters.mediaOnly || f.filters.textOnly);
 
   function markActiveNav() {
-    for (const b of document.querySelectorAll(".side .nav, .tabs [data-view]")) b.classList.toggle("active", b.dataset.view === S.view);
+    for (const b of document.querySelectorAll(".side .nav[data-view]")) b.classList.toggle("active", b.dataset.view === S.view || (b.dataset.view === "listen" && S.tab === "listen"));
+    for (const b of document.querySelectorAll("#tabs [data-tab]")) { const on = b.dataset.tab === S.tab; b.classList.toggle("active", on); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
   }
 
   // What this view shows, with each X conversation as one card. Starred and Read later keep every post on its own,
   // since each was saved by itself.
+  const SINGLES = /^(starred$|later$|notes$|who:)/;
   function viewCards() {
     const list = viewItems();
-    if (S.view === "podcasts" || S.view === "starred" || S.view === "later") return { list, cards: new Map(), lead: new Map() };
+    if (S.view === "podcasts" || SINGLES.test(S.view)) return { list, cards: new Map(), lead: new Map() };
     return foldTalks(list);
   }
 
@@ -1477,7 +1479,7 @@
     if (S.view === "music" || S.view === "podcasts" || !S.shown.length || ul.querySelector(".player")) return;
     const known = new Set(ids);
     const list = S.shown.flatMap(k => (S.cards.get(k) || [k]).slice().reverse()).map(k => S.items.get(k)).filter(Boolean);
-    const v = S.view === "starred" || S.view === "later" ? { list, cards: new Map(), lead: new Map() } : foldTalks(list, () => "");
+    const v = SINGLES.test(S.view) ? { list, cards: new Map(), lead: new Map() } : foldTalks(list, () => "");
     const rows = [...ul.querySelectorAll(".post")];
     const redraw = new Set();
     for (const it of v.list) {
@@ -1506,7 +1508,13 @@
     renderCounts();
   }
 
+  // Read posts leave Home, the groups, Today and the saved searches. An account's own page, a search in Explore and what
+  // you kept yourself show every post.
+  const KEEPS_READ = /^(feed:|who:|starred$|later$|notes$|explore$)/;
+  const PAGES = { explore: explorePage, you: youPage, groups: groupsPage, accounts: accountsPage };
+
   function viewItems() {
+    if (PAGES[S.view] && S.view !== "explore") return [];
     const hide = hider();
     let list = [...S.items.values()].filter(i => !hide(i));
     const pods = podFeeds();
@@ -1521,9 +1529,14 @@
     else if (S.view.startsWith("smart:")) { const test = smartTests().get(S.view.slice(6)); list = test ? list.filter(test) : []; }
     else if (S.view === "videos") list = list.filter(isVideo);
     else if (S.view.startsWith("feed:")) { const id = S.view.slice(5); list = list.filter(i => i.feedId === id); }
-    else if (S.view.startsWith("group:") || S.view === "groups") { const ids = new Set(groupFeeds(S.view === "groups" ? currentGroup() : S.view.slice(6)).map(f => f.id)); list = list.filter(i => ids.has(i.feedId)); }
+    else if (S.view.startsWith("group:")) { const ids = new Set(groupFeeds(S.view.slice(6)).map(f => f.id)); list = list.filter(i => ids.has(i.feedId)); }
+    else if (S.view === "notes") list = list.filter(hasNotes);
+    else if (S.view.startsWith("who:")) { const keys = whoKeys(S.view.slice(4)); list = list.filter(i => keys.has(i.key)); }
+    // Explore lists posts only for a search, which goes through everything you have
+    else if (S.view === "explore") { if (!S.query) return []; }
+    if (S.view.startsWith("feed:") && S.ptab !== "posts") list = S.ptab === "videos" ? list.filter(isVideo) : [];
     // Read posts leave the timeline at the next refresh or launch (until then they stay where they are)
-    if (S.settings.unreadOnly && S.view !== "starred" && S.view !== "podcasts" && S.view !== "later") list = list.filter(i => !i.read || S.keep.has(i.key) || (i.key === S.current && document.body.classList.contains("reading")));
+    if (S.settings.unreadOnly && !KEEPS_READ.test(S.view) && S.view !== "podcasts") list = list.filter(i => !i.read || S.keep.has(i.key) || (i.key === S.current && document.body.classList.contains("reading")));
     if (S.query) {
       const q = S.query.toLowerCase();
       list = list.filter(i => i.title.toLowerCase().includes(q) || Parse.plain(i.html).toLowerCase().includes(q) || (i.author || "").toLowerCase().includes(q) ||
@@ -1531,6 +1544,7 @@
     }
     if (S.view === "later") return list.sort((a, b) => (b.laterAt || 0) - (a.laterAt || 0));
     if (S.view === "today") return digestOrder(list);
+    if (S.view.startsWith("feed:") || S.view === "notes" || S.view === "explore") return list.sort((a, b) => b.date - a.date);
     // Priority accounts: their new posts first (a post stays where it is once read, until the next refresh)
     const prio = new Set(S.feeds.filter(f => f.priority).map(f => f.id));
     if (!prio.size || S.view === "podcasts" || S.view === "starred") return list.sort((a, b) => b.date - a.date);
@@ -1556,6 +1570,9 @@
 
   function renderList(keepScroll) {
     if (S.view === "music") return;   // the Music tab draws itself (music.js)
+    // A page with a box to type in isn't redrawn under your fingers
+    const typing = document.activeElement;
+    if (keepScroll && typing && typing.tagName === "INPUT" && $("top").contains(typing)) return;
     const ul = $("items");
     const top = keepScroll ? $("timeline").scrollTop : 0;
     const v = viewCards();
@@ -1564,14 +1581,14 @@
     readObserver.disconnect();
     ul.textContent = "";
     renderTop();
-    $("view-title").textContent = S.view === "all" ? "Home" : S.view === "starred" ? "Starred" : S.view === "later" ? "Read later" : S.view === "today" ? "Today" : S.view.startsWith("smart:") ? (smartById(S.view.slice(6)) || {}).name || "Saved search" : S.view === "groups" ? "Groups" : S.view === "podcasts" ? "Podcasts" : S.view.startsWith("group:") ? S.view.slice(6) : (feedById(S.view.slice(5)) || {}).title || "Feed";
+    renderBar();
     $("unread-btn").setAttribute("aria-pressed", S.settings.unreadOnly);
     $("unread-btn").title = S.settings.unreadOnly ? "Read posts hidden after a refresh: show them" : "Showing read posts: hide them";
     renderMore();
     const empty = $("empty");
-    empty.hidden = S.shown.length > 0;
-    if (!S.shown.length) {
-      empty.textContent = !S.feeds.length ? "" : S.query ? "No posts match “" + S.query + "”." : S.view === "groups" && !groupNames().length ? "Put feeds into groups and they show up here: open a feed's Edit & filter and give it a Group." : S.view === "groups" && !tabGroups().length ? "No groups chosen for this tab. Tap ⚙ above to pick some." : S.view.startsWith("group:") && !groupFeeds(S.view.slice(6)).length ? "This group is empty." : S.view === "podcasts" ? podEmpty() : S.view === "starred" ? (S.starTag ? "No starred posts tagged #" + S.starTag + "." : "Star posts to keep them here.") : S.view === "later" ? "Tap the bookmark on a post to save it here for later." : S.view === "today" && !S.settings.unreadOnly ? "Nothing posted in the last 24 hours." : S.view.startsWith("smart:") ? "Nothing matches “" + ((smartById(S.view.slice(6)) || {}).q || "") + "” yet." : S.view === "videos" ? "Videos from YouTube channels and video feeds show up here. Follow a YouTube channel with the + button (paste its youtube.com/@name address)." : S.settings.unreadOnly ? "You're all caught up." : "No posts yet.";
+    empty.hidden = S.shown.length > 0 || (!!PAGES[S.view] && !S.query) || (S.view.startsWith("feed:") && S.ptab === "pics");
+    if (!empty.hidden) {
+      empty.textContent = !S.feeds.length ? "" : S.query ? "No posts match “" + S.query + "”." : S.view.startsWith("group:") && !groupFeeds(S.view.slice(6)).length ? "This group is empty." : S.view === "podcasts" ? podEmpty() : S.view === "notes" ? "Nothing here yet. In an open post, select some text and tap Highlight. ⋯ on a post adds a note." : S.view.startsWith("feed:") ? (S.ptab === "videos" ? "No videos from this account yet." : "No posts from this account yet.") : S.view === "starred" ? (S.starTag ? "No starred posts tagged #" + S.starTag + "." : "Star posts to keep them here.") : S.view === "later" ? "Tap the bookmark on a post to save it here for later." : S.view === "today" && !S.settings.unreadOnly ? "Nothing posted in the last 24 hours." : S.view.startsWith("smart:") ? "Nothing matches “" + ((smartById(S.view.slice(6)) || {}).q || "") + "” yet." : S.view === "videos" ? "Videos from YouTube channels and video feeds show up here. Follow a YouTube channel with the + button (paste its youtube.com/@name address)." : S.settings.unreadOnly ? "You're all caught up." : "No posts yet.";
       if (S.view === "podcasts" && !podFeeds().size) {
         const b = el("button", "btn primary", "Follow a channel as a podcast");
         b.onclick = openAddDialog;
@@ -1593,83 +1610,129 @@
       }
     }
     $("timeline").scrollTop = top;
+    warmWords();
   }
 
-  // Above the timeline: the feeds you follow as a row of pictures (unread ones ringed), or, on a feed's
-  // own page, its profile.
+  // ---------- The top bar and the tabs under it ----------
+
+  const wide = matchMedia("(min-width: 760px)");
+  const isHome = (v) => v === "all" || v.startsWith("group:");
+  const isRoot = (v) => isHome(v) || v === "explore" || v === "podcasts" || v === "music" || v === "you";
+  const viewFeed = () => S.view.startsWith("feed:") ? feedById(S.view.slice(5)) : null;
+  function viewName(v) {
+    if (v.startsWith("group:")) return wide.matches ? v.slice(6) : "BT Feeder";
+    if (v.startsWith("smart:")) return (smartById(v.slice(6)) || {}).name || "Saved search";
+    if (v.startsWith("feed:")) return wide.matches ? (viewFeed() || {}).title || "" : "";
+    if (v.startsWith("who:")) return "Who else posted";
+    return { all: wide.matches ? "Home" : "BT Feeder", explore: "Explore", podcasts: "Listen", music: "Listen", you: "You", starred: "Starred", later: "Read later", notes: "Highlights and notes",
+      today: "Today", groups: "Groups", accounts: "Accounts", videos: "Videos" }[v] || "";
+  }
+
+  function renderBar() {
+    const v = S.view, f = viewFeed(), home = isHome(v), page = !!PAGES[v];
+    $("view-title").textContent = viewName(v);
+    $("view-back").hidden = isRoot(v);
+    $("search-btn").hidden = page || !!f || v.startsWith("who:");
+    $("search-btn").classList.toggle("onphone", !home);
+    $("unread-btn").hidden = page || KEEPS_READ.test(v);
+    $("clear-btn").hidden = page;
+    $("settings-top").classList.toggle("onphone", v === "you");
+    $("add-top").hidden = !(home || v === "podcasts" || v === "accounts" || v === "explore");
+    $("view-more").hidden = !f;
+    const bell = $("alerts-top"), on = !!f && !!f.notify;
+    bell.hidden = !home && !f;
+    bell.title = f ? (on ? "Turn off alerts from " : "Alert me when this account posts: ") + f.title : "Alerts";
+    bell.setAttribute("aria-label", bell.title);
+    if (f) bell.setAttribute("aria-pressed", on); else bell.removeAttribute("aria-pressed");
+    $("tab-clear").disabled = page;
+
+    // Home: a tab for everything and one per group. Listen: podcasts and music.
+    const row = $("viewtabs");
+    if (v === "podcasts") listenTabs(row);
+    else if (home) {
+      const c = counts(), mine = tabGroups();
+      const names = v === "all" || mine.includes(v.slice(6)) ? mine : [...mine, v.slice(6)];
+      row.setAttribute("aria-label", "Groups");
+      tabRow(row, [["all", "All"], ...names.map(g => ["group:" + g, g, !!c.groups[g]])], v);
+      row.hidden = !names.length;
+    } else row.hidden = true;
+    $("list").classList.toggle("plainbar", row.hidden && !f);
+  }
+
+  function tabRow(row, tabs, cur) {
+    const was = row.scrollLeft, before = row.dataset.cur;
+    row.textContent = "";
+    for (const [view, label, fresh] of tabs) {
+      const b = el("button", fresh ? "new" : "", label);
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", view === cur);
+      b.dataset.view = view;
+      row.append(b);
+    }
+    row.scrollLeft = was;
+    row.dataset.cur = cur;
+    const on = row.querySelector('[aria-selected="true"]');
+    if (on && before !== cur) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
+  }
+  function listenTabs(row) {
+    row.hidden = false;
+    row.setAttribute("aria-label", "Listen");
+    tabRow(row, [["podcasts", "Podcasts"], ["music", "Music"]], S.view);
+  }
+  for (const id of ["viewtabs", "m-viewtabs"]) $(id).addEventListener("click", (e) => {
+    const b = e.target.closest("[data-view]");
+    if (b && b.dataset.view !== S.view) selectView(b.dataset.view);
+    else if (b && S.view !== "music") $("timeline").scrollTo({ top: 0, behavior: "smooth" });
+  });
+  wide.addEventListener("change", () => { if (S.view !== "music") renderBar(); });
+
+  // Above the posts: an account's profile, the Today digest, tags in Starred, what's up next in Podcasts; Explore,
+  // You, Groups and Accounts are made of this alone
   function renderTop() {
     const top = $("top");
     top.textContent = "";
-    const c = counts();
-    if (S.view.startsWith("feed:")) {
-      const f = feedById(S.view.slice(5));
-      if (!f) return;
-      const prof = el("div", "profile");
-      const info = el("div", "pinfo");
-      const link = el("a", "plink", f.x ? "@" + f.x : host(f.siteUrl || f.url));
-      link.href = f.siteUrl || f.url; link.target = "_blank"; link.rel = "noopener noreferrer";
-      const total = [...S.items.values()].filter(i => i.feedId === f.id).length;
-      info.append(el("h2", null, f.title), link, el("p", "pstats", total + (total === 1 ? " post" : " posts") + (c.feeds[f.id] ? " · " + c.feeds[f.id] + " unread" : "") +
-        (c.hidden[f.id] ? " · " + c.hidden[f.id] + " hidden by filters" : "") + (f.group ? " · in " + f.group : "") + (f.error ? " · last refresh failed" : "") + (f.viaDiscord ? " · Nitter down: posts from Discord" : "")));
-      const edit = el("button", "btn", hasFilters(f) ? "Edit · Filtered" : "Edit & filter");
-      edit.onclick = () => openFeedDialog(f);
-      if (f.snoozeUntil > Date.now()) {
-        const z = el("p", "pstats snoozed", "Snoozed until " + new Date(f.snoozeUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ": its posts stay off your timelines. ");
-        const wake = el("button", "tlink", "Unsnooze");
-        wake.type = "button";
-        wake.onclick = () => { delete f.snoozeUntil; saveFeeds(); renderFeeds(); renderList(true); };
-        z.append(wake);
-        info.append(z);
-      }
-      prof.append(avatar(f, "big"), info, edit);
-      top.append(prof);
-      const like = likeThis(f);
-      if (like) top.append(like);
+    const search = S.view === "explore" || !!S.query || $("search-btn").getAttribute("aria-pressed") === "true";
+    $("search-box").hidden = !search;
+    $("search").placeholder = S.view === "explore" ? "Search posts and accounts" : "Search " + (S.view === "podcasts" ? "episodes" : "posts");
+    const f = viewFeed();
+    if (f) {
+      if (!S.query) profile(top, f);
       return;
+    }
+    if (S.query && S.view === "explore") {
+      const q = S.query.toLowerCase().replace(/^@/, "");
+      const found = S.feeds.filter(x => x.title.toLowerCase().includes(q) || (x.x || "").toLowerCase().includes(q) || host(x.siteUrl || x.url).includes(q)).slice(0, 6);
+      if (found.length) { const c = counts(); top.append(el("h2", "psect", "Accounts")); for (const x of found) top.append(accountRow(x, c)); if (S.shown.length) top.append(el("h2", "psect", "Posts")); }
     }
     if (S.query) {
       const save = el("button", "btn savesearch", "Save this search");
       save.type = "button";
       save.onclick = () => saveSearch(S.query);
-      top.append(save);
+      if (S.shown.length) { const b = el("div", "pblock"); b.append(save); top.append(b); }
+      return;
     }
+    if (PAGES[S.view]) return PAGES[S.view](top);
     if (S.view === "today") return top.append(digestSummary());
     if (S.view === "starred") return starTagChips(top);
-    if (S.view === "podcasts") upNextStrip(top);
-    if (S.view === "groups") {
-      const row = el("div", "gchips");
-      const cur = currentGroup();
-      for (const g of tabGroups()) {
-        const b = el("button", "gchip" + (g === cur ? " active" : ""), g);
-        b.type = "button";
-        if (c.groups[g]) b.append(el("b", null, String(c.groups[g])));
-        b.onclick = () => { S.settings.groupSel = g; saveSettings(); renderList(); $("timeline").scrollTop = 0; };
-        row.append(b);
-      }
-      if (groupNames().length) {
-        const gear = el("button", "gchip gear");
-        gear.type = "button";
-        gear.title = "Choose the groups shown here";
-        gear.setAttribute("aria-label", gear.title);
-        gear.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>';
-        gear.onclick = openGroupsDialog;
-        row.append(gear);
-      }
-      top.append(row);
-      if (!cur) return;
-    }
-    if (S.view === "starred" || S.view === "later" || S.view.startsWith("smart:") || !S.feeds.length || S.query) return;
-    const latest = {};
+    if (S.view === "podcasts") { upNextStrip(top); faces(top, S.feeds.filter(x => x.podcast), true); }
+  }
+
+  // Accounts as a row of pictures, the ones with new posts first
+  function faces(box, pool, add) {
+    const c = counts(), latest = {};
     for (const it of S.items.values()) if (!latest[it.feedId] || it.date > latest[it.feedId]) latest[it.feedId] = it.date;
-    const pool = S.view === "groups" ? groupFeeds(currentGroup()) : S.view.startsWith("group:") ? groupFeeds(S.view.slice(6)) : S.view === "podcasts" ? S.feeds.filter(f => f.podcast) : S.feeds.filter(f => !f.podcast && !(f.groupOnly && f.group));
-    const feeds = [...pool].sort((a, b) => (!!c.feeds[b.id] - !!c.feeds[a.id]) || ((latest[b.id] || 0) - (latest[a.id] || 0)));
-    const row = el("div", "stories");
-    const add = el("button", "story add");
-    add.append(el("span", "ring", "+"), el("span", "sname", "Follow"));
-    add.onclick = openAddDialog;
-    row.append(add);
-    for (const f of feeds) {
+    const row = el("div", "stories inpage");
+    if (add) {
+      const b = el("button", "story add");
+      b.type = "button";
+      b.append(el("span", "ring", "+"), el("span", "sname", "Follow"));
+      b.onclick = openAddDialog;
+      row.append(b);
+    }
+    for (const f of [...pool].sort((a, b) => (!!c.feeds[b.id] - !!c.feeds[a.id]) || ((latest[b.id] || 0) - (latest[a.id] || 0)))) {
       const b = el("button", "story" + (c.feeds[f.id] ? " new" : ""));
+      b.type = "button";
       b.dataset.view = "feed:" + f.id;
       b.title = f.title + (c.feeds[f.id] ? " · " + c.feeds[f.id] + " unread" : "");
       const ring = el("span", "ring");
@@ -1677,7 +1740,215 @@
       b.append(ring, el("span", "sname", f.title));
       row.append(b);
     }
-    top.append(row);
+    if (row.children.length) box.append(row);
+  }
+
+  // ---------- An account's page ----------
+
+  const bios = new Map();      // accounts whose bio is being fetched
+  function profile(top, f) {
+    const c = counts(), mine = [...S.items.values()].filter(i => i.feedId === f.id);
+    const box = el("div", "profile"), head = el("div", "pftop");
+    const edit = el("button", "btn following", "Following");
+    edit.type = "button";
+    edit.title = "Edit, filter or unfollow";
+    edit.onclick = () => openFeedDialog(f);
+    head.append(avatar(f, "big"), edit);
+    const link = el("a", "plink", f.x ? "@" + f.x : host(f.siteUrl || f.url));
+    link.href = f.siteUrl || f.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+    box.append(head, el("h2", null, f.title), link);
+
+    const about = el("div"), nums = el("div", "pcounts");
+    // 18.2K, 86.5M: long counts in short (they come as "86,543,210")
+    const short = (n) => { const x = +String(n).replace(/[,.\s]/g, ""); return x >= 10000 ? x.toLocaleString("en", { notation: "compact", maximumFractionDigits: 1 }) : String(n); };
+    const stat = (n, label) => { const s = el("span"); s.append(el("b", null, short(n)), " " + label); return s; };
+    const draw = (bio) => {
+      about.textContent = ""; nums.textContent = "";
+      if (bio && bio.bio) { const p = el("p", "pbio"); linkify(p, bio.bio, { x: f.x }); about.append(p); }
+      nums.append(bio && bio.posts ? stat(bio.posts, "posts") : stat(mine.length, mine.length === 1 ? "post" : "posts"));
+      if (bio && bio.followers) nums.append(stat(bio.followers, "followers"));
+    };
+    const had = f.x && XB.get(f.x.toLowerCase());
+    draw(had && !had.failed ? had : null);
+    if (f.x && !had && !bios.has(f.x)) bios.set(f.x, xBio(f.x).catch(() => null).finally(() => bios.delete(f.x)));
+    if (f.x && bios.has(f.x)) bios.get(f.x).then(b => { if (b && !b.failed && about.isConnected) draw(b); });
+    box.append(about, nums);
+
+    const facts = [c.feeds[f.id] ? c.feeds[f.id] + " new" : "", f.group ? "In " + f.group : "", f.priority ? "Priority" : "", hasFilters(f) ? "Filtered" + (c.hidden[f.id] ? ": " + c.hidden[f.id] + " hidden" : "") : "",
+      f.error ? "Last refresh failed" : "", f.viaDiscord ? "Nitter down: posts from Discord" : ""].filter(Boolean);
+    if (facts.length) box.append(el("p", "pstats", facts.join(" · ")));
+    if (f.snoozeUntil > Date.now()) {
+      const z = el("p", "pstats snoozed", "Hidden from your timelines until " + new Date(f.snoozeUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ". ");
+      const wake = el("button", "tlink", "Show again");
+      wake.type = "button";
+      wake.onclick = () => hideFor(f, 0);
+      z.append(wake);
+      box.append(z);
+    }
+    top.append(box);
+
+    const pics = mine.some(i => i.image && !i.video), vids = mine.some(isVideo);
+    if (!pics && S.ptab === "pics" || !vids && S.ptab === "videos") S.ptab = "posts";
+    if (pics || vids) {
+      const tabs = el("div", "tabrow fill");
+      tabs.setAttribute("role", "tablist");
+      tabs.setAttribute("aria-label", "What to show");
+      for (const [k, label] of [["posts", "Posts"], pics && ["pics", "Pictures"], vids && ["videos", "Videos"]].filter(Boolean)) {
+        const b = el("button", "", label);
+        b.type = "button";
+        b.dataset.ptab = k;
+        b.setAttribute("role", "tab");
+        b.setAttribute("aria-selected", S.ptab === k);
+        b.onclick = () => { if (S.ptab === k) return; S.ptab = k; renderList(true); };
+        tabs.append(b);
+      }
+      top.append(tabs);
+    }
+    if (S.ptab === "pics") picGrid(top, mine);
+  }
+
+  // Every picture of an account; tapping one opens its post
+  function picGrid(top, posts) {
+    const hide = hider(), all = [];
+    for (const it of posts.filter(i => !hide(i) && !isVideo(i)).sort((a, b) => b.date - a.date)) {
+      for (const src of gallery(it)) all.push([it, src]);
+    }
+    const grid = el("div", "picgrid");
+    for (const [it, src] of all.slice(0, 300)) {
+      const b = el("button");
+      b.type = "button";
+      b.setAttribute("aria-label", it.title || "Open the post");
+      const img = el("img");
+      img.src = src; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
+      img.onerror = () => b.remove();
+      b.append(img);
+      b.onclick = () => openArticle(it.key);
+      grid.append(b);
+    }
+    top.append(grid);
+  }
+
+  // ⋯ on an account's page
+  function feedMenu(f) {
+    const like = likeThis(f), away = f.snoozeUntil > Date.now();
+    menu(f.title, "", [
+      { icon: "search", label: "Search these posts", fn: () => setTimeout(() => showSearch(true), 80) },
+      { icon: "edit", label: "Edit and filter", hint: hasFilters(f) ? "Filtered" : "", fn: () => setTimeout(() => openFeedDialog(f), 0) },
+      away ? { icon: "moon", label: "Show in your timelines again", fn: () => hideFor(f, 0) } : { icon: "moon", label: "Hide this account for a while", fn: () => setTimeout(() => hideMenu(f), 0) },
+      like ? { icon: "people", label: "Feeds like this", fn: () => setTimeout(() => menu("Feeds like " + f.title, "", [{ node: like }]), 0) } : null,
+      { icon: "open", label: f.x ? "Open on X" : "Open the website", fn: () => window.open(f.siteUrl || f.url, "_blank", "noopener") },
+      { sep: true },
+      { icon: "out", label: "Unfollow", danger: true, fn: () => setTimeout(() => unfollow(f), 0) }
+    ]);
+  }
+  async function unfollow(f) {
+    const r = await ask({ title: "Unsubscribe from " + f.title + "?", text: "Its saved posts (including starred ones) will be removed.", ok: "Unsubscribe", danger: true });
+    if (r.action !== "ok") return;
+    $("feed-dialog").close();
+    await removeFeed(f.id);
+    toast("Unsubscribed from " + f.title);
+  }
+
+  // Hide an account for a while: its posts stay on its own page, and come back to the timelines by themselves
+  function hideFor(f, days) {
+    snoozeFor(f, days);
+    saveFeeds(); renderFeeds(); renderList(true);
+    toast(days ? f.title + " is hidden for " + (days === 1 ? "a day" : days === 7 ? "a week" : days === 30 ? "a month" : days + " days") : f.title + " is back in your timelines", days ? "Undo" : "", days ? () => hideFor(f, 0) : null);
+  }
+  function hideMenu(f) {
+    menu("Hide " + f.title, "Its posts stay on its own page and come back to your timelines by themselves.", [[1, "For a day"], [3, "For 3 days"], [7, "For a week"], [30, "For a month"]].map(([d, label]) => ({ label, fn: () => hideFor(f, d) })));
+  }
+
+  // ---------- Explore, You, Groups and Accounts: pages made of rows ----------
+
+  // One row: { icon | face, label, sub, value, fresh (a count in blue), view | fn }
+  function pageRow(o) {
+    const b = el("button", "prow" + (o.cls ? " " + o.cls : ""));
+    b.type = "button";
+    if (o.face) b.append(o.face);
+    else if (o.icon) b.insertAdjacentHTML("beforeend", ICONS[o.icon]);
+    const t = el("span", "ptxt");
+    t.append(el("b", null, o.label));
+    if (o.sub) t.append(el("small", null, o.sub));
+    b.append(t);
+    if (o.value != null && o.value !== "") b.append(el("span", "pval", String(o.value)));
+    if (o.fresh) b.append(el("span", "pnew", o.fresh > 99 ? "99+" : String(o.fresh)));
+    if (!o.fresh && o.go !== false) b.insertAdjacentHTML("beforeend", ICONS.fwd);
+    if (o.view) b.dataset.view = o.view; else b.onclick = o.fn;
+    return b;
+  }
+
+  function explorePage(top) {
+    const c = counts(), home = S.feeds.filter(f => !f.podcast && !(f.snoozeUntil > Date.now()));
+    top.append(pageRow({ icon: "sun", label: "Today", sub: "The last 24 hours, in short", fresh: c.today, view: "today" }));
+    const fresh = home.filter(f => c.feeds[f.id]);
+    if (fresh.length) { top.append(el("h2", "psect", "New posts from")); faces(top, fresh); }
+    const smart = smartList();
+    if (smart.length) {
+      top.append(el("h2", "psect", "Saved searches"));
+      for (const x of smart) {
+        const row = el("div", "prow two"), edit = el("button", "icon");
+        edit.type = "button";
+        edit.title = "Edit or remove " + x.name;
+        edit.setAttribute("aria-label", edit.title);
+        edit.innerHTML = ICONS.more;
+        edit.onclick = () => editSmart(x);
+        row.append(pageRow({ icon: "search", label: x.name, sub: x.q !== x.name ? x.q : "", fresh: c.smart[x.id], go: false, view: "smart:" + x.id }), edit);
+        top.append(row);
+      }
+    }
+    top.append(el("h2", "psect", "Accounts to follow"));
+    const box = el("div", "pblock suggest");
+    suggestInto(box);
+    top.append(box);
+  }
+
+  function youPage(top) {
+    const c = counts(), acc = $("account-btn"), theme = { light: "Light", dark: "Dark" }[S.settings.theme] || "Automatic";
+    if (!acc.hidden) {
+      const face = el("span", "youface");
+      face.innerHTML = ICONS.person;
+      top.append(pageRow({ cls: "me", face, label: acc.querySelector(".acc-label").textContent, sub: acc.querySelector(".acc-sub").textContent, fn: () => acc.click() }));
+    }
+    top.append(
+      pageRow({ icon: "star", label: "Starred", value: c.starred || "", view: "starred" }),
+      pageRow({ icon: "later", label: "Read later", value: c.later || "", view: "later" }),
+      pageRow({ icon: "pen", label: "Highlights and notes", value: c.notes || "", view: "notes" }),
+      pageRow({ icon: "grid", label: "Groups", value: groupNames().length || "", view: "groups" }),
+      pageRow({ icon: "people", label: "Accounts you follow", value: S.feeds.length || "", view: "accounts" }),
+      pageRow({ icon: S.settings.theme === "dark" ? "moon" : "sun", label: "Look", value: theme, fn: () => menu("Look", "", [["light", "Light"], ["dark", "Dark"], ["system", "Automatic"]].map(([k, label]) => ({
+        icon: k === "light" ? "sun" : k === "dark" ? "moon" : "refresh", label, hint: (S.settings.theme || "system") === k ? "On" : k === "system" ? "Follows your device" : "", fn: () => { S.settings.theme = k; applyTheme(); saveSettings(); renderList(true); } }))) }),
+      pageRow({ icon: "edit", label: "Settings", fn: openSettings }));
+  }
+
+  function groupsPage(top) {
+    const names = groupNames(), c = counts(), shown = tabGroups();
+    if (!names.length) {
+      top.append(el("div", "empty", "Groups put accounts that belong together in one tab on Home. Open an account, tap Following and give it a group."));
+      return;
+    }
+    top.append(pageRow({ icon: "edit", label: "Tabs on Home", sub: "Which groups get one", value: shown.length + " of " + names.length, fn: openGroupsDialog }));
+    for (const g of names) {
+      const row = el("div", "prow two"), edit = el("button", "icon"), n = groupFeeds(g).length;
+      edit.type = "button";
+      edit.title = "Rename or remove " + g;
+      edit.setAttribute("aria-label", edit.title);
+      edit.innerHTML = ICONS.pen;
+      edit.onclick = () => renameGroup(g);
+      row.append(pageRow({ label: g, sub: n + " account" + (n === 1 ? "" : "s") + (shown.includes(g) ? "" : " · no tab on Home"), fresh: c.groups[g], go: false, view: "group:" + g }), edit);
+      top.append(row);
+    }
+  }
+
+  const accountRow = (f, c) => pageRow({ face: avatar(f), label: f.title, sub: [f.x ? "@" + f.x : host(f.siteUrl || f.url), f.group, f.error ? "last refresh failed" : ""].filter(Boolean).join(" · "), fresh: c.feeds[f.id], view: "feed:" + f.id });
+  function accountsPage(top) {
+    if (!S.feeds.length) { top.append(el("div", "empty", "You don't follow anyone yet. Tap + to start.")); return; }
+    const c = counts(), box = el("div", "pfilter"), q = el("input"), rows = el("div");
+    q.type = "search"; q.placeholder = "Find an account"; q.setAttribute("aria-label", "Find an account");
+    box.append(q);
+    for (const f of S.feeds) rows.append(accountRow(f, c));
+    q.oninput = () => { const w = q.value.trim().toLowerCase(); for (const r of rows.children) r.hidden = !!w && !r.textContent.toLowerCase().includes(w); };
+    top.append(box, rows);
   }
 
   function renderMore() {
@@ -1707,12 +1978,34 @@
     if (entries.some(e => e.isIntersecting)) { moreObserver.disconnect(); renderMore(); }
   }, { rootMargin: "600px" });
 
+  const svgIcon = (inner) => '<svg viewBox="0 0 24 24" aria-hidden="true">' + inner + "</svg>";
   const ICONS = {
-    star: '<svg viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg>',
-    share: '<svg viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/></svg>',
-    open: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
-    read: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/></svg>',
-    later: '<svg viewBox="0 0 24 24"><path d="M7 3.5h10a1 1 0 0 1 1 1V20l-6-4-6 4V4.5a1 1 0 0 1 1-1z"/></svg>'
+    star: svgIcon('<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/>'),
+    share: svgIcon('<path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/>'),
+    open: svgIcon('<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
+    read: svgIcon('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>'),
+    later: svgIcon('<path d="M7 3.5h10a1 1 0 0 1 1 1V20l-6-4-6 4V4.5a1 1 0 0 1 1-1z"/>'),
+    more: svgIcon('<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>'),
+    repost: svgIcon('<path d="M7 8.5h10v7M4.5 11 7 8l2.5 3M17 15.5H7M14.5 13l2.5 3 2.5-3"/>'),
+    play: svgIcon('<path d="M7.5 4.8v14.4a.8.8 0 0 0 1.2.7l11.3-7.2a.8.8 0 0 0 0-1.4L8.7 4.1a.8.8 0 0 0-1.2.7z"/>'),
+    speak: svgIcon('<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>'),
+    globe: svgIcon('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5s1.2-6.1 3.8-8.5z"/>'),
+    text: svgIcon('<path d="M5 5.5h14M5 10h14M5 14.5h14M5 19h8"/>'),
+    size: svgIcon('<path d="M3 18.5 8 6l5 12.5M4.7 14.5h6.6M14.5 18.5l3-7.5 3 7.5M15.6 16h3.8"/>'),
+    pen: svgIcon('<path d="m4.5 19.5 1-4.2L16.3 4.5a1.6 1.6 0 0 1 2.3 0l.9.9a1.6 1.6 0 0 1 0 2.3L8.7 18.5z"/>'),
+    compare: svgIcon('<rect x="3.5" y="5" width="7.5" height="14" rx="1"/><rect x="13" y="5" width="7.5" height="14" rx="1"/>'),
+    bell: svgIcon('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
+    moon: svgIcon('<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>'),
+    sun: svgIcon('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>'),
+    grid: svgIcon('<rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/>'),
+    people: svgIcon('<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c.8-3.3 3.4-5 6.5-5s5.7 1.7 6.5 5"/><path d="M15.5 5.2a3.5 3.5 0 0 1 0 6.6M18 14.8c1.8.7 3 2.3 3.5 4.7"/>'),
+    person: svgIcon('<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1-3.8 4-5.8 7.5-5.8s6.5 2 7.5 5.8"/>'),
+    search: svgIcon('<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>'),
+    edit: svgIcon('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'),
+    flag: svgIcon('<path d="M6 21V4.5c4-2 7 2 12 0v9c-5 2-8-2-12 0"/>'),
+    refresh: svgIcon('<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>'),
+    out: svgIcon('<circle cx="10" cy="8.5" r="3.5"/><path d="M3.5 19.5c.8-3.3 3.4-5 6.5-5 1.6 0 3 .4 4.2 1.2M15.5 15.5l5 5M20.5 15.5l-5 5"/>'),
+    fwd: '<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>'
   };
 
   function actionBtn(cls, icon, label) {
@@ -1724,72 +2017,85 @@
     return b;
   }
 
-  // A post in the timeline: who and when, the text, a big picture or video, and actions
+  // A post in the timeline: the account's picture on the left; beside it who and when, the text, pictures or video,
+  // and star, read later, share and ⋯ (everything else, see postMenu). A thin line between posts, no boxes.
   function itemRow(it) {
     const f = feedById(it.feedId) || { title: "", url: "" };
     const unread = cardUnread(it.key);
     const li = el("li", "post" + (unread ? " unread" : "") + (it.star ? " starred" : "") + (S.current && it.key === cardKey(S.current) ? " active" : "") + (it.video ? " media" : "") + (isVideo(it) ? " video" : ""));
     li.dataset.key = it.key;
     li.tabIndex = 0;
+    if (f.x && isRepost(it)) li.append(repostLine(f));
 
-    // A comment on a post: that post, then the comment, joined by a line (just a label until the post is found)
+    // A comment on a post: that post, then the comment, joined by a line (just "Replying to" until the post is found)
     const talk = talkOf(it, f);
-    const end = talk && talk.steps ? drawTalk(li, it, f, talk) : null;
-    if (!end) {
-      li.append(postHead(it, f));
-      if (talk) { const rp = li.querySelector(".repost"); if (rp) rp.after(talkLabel(talk)); else li.prepend(talkLabel(talk)); }
-      postBody(li, it, f);
+    let end = null;
+    if (talk && talk.steps) end = drawTalk(li, it, f, talk);
+    else {
+      const step = stepEl({ ...headOf(it, f), dot: true });
+      end = step.lastChild;
+      if (talk) end.append(answerLine(talk));
+      postBody(end, it, f);
+      li.append(step);
     }
-    if (it.note || (it.tags && it.tags.length)) (end || li).append(noteEl(it));
+    if (hasNotes(it)) end.append(noteEl(it));
 
     const acts = el("div", "pactions");
     const star = actionBtn("star", "star", it.star ? "Unstar" : "Star");
     star.setAttribute("aria-pressed", it.star);
     const later = actionBtn("later", "later", it.later ? "Remove from Read later" : "Read later");
     later.setAttribute("aria-pressed", !!it.later);
-    acts.append(star, later, actionBtn("share", "share", "Share"));
-    if (it.link) {
-      const a = el("a", "pact open");
-      a.href = viewLink(it.link, f); a.target = "_blank"; a.rel = "noopener noreferrer";
-      a.innerHTML = ICONS.open;
-      a.title = "Open on " + (host(a.href) || "the site");
-      a.setAttribute("aria-label", a.title);
-      acts.append(a);
-    }
-    acts.append(el("span", "grow"), actionBtn("read", "read", unread ? "Mark read" : "Mark unread"));
-    (end || li).append(acts);
+    acts.append(star, later, actionBtn("share", "share", "Share"), el("span", "grow"), actionBtn("more", "more", "More"));
+    end.append(acts);
     return li;
   }
 
-  // Who wrote a post, its handle and when; a repost carries its "↻ @account reposted" line on top
-  function postHead(it, f) {
-    const frag = document.createDocumentFragment();
-    const head = el("div", "phead");
-    const who = el("div", "who");
-    // A repost: the original account's picture, name and handle, with "↻ @you-follow reposted" above
-    const rp = f.x && isRepost(it) ? repostOf(it) : null;
+  function repostLine(f) {
+    const row = el("div", "repost");
+    row.innerHTML = ICONS.repost;
+    row.append(el("span", null, f.title + " reposted"));
+    return row;
+  }
+
+  // Who wrote a post, for its first line: a repost shows the original account
+  function headOf(it, f) {
+    const rp = f.x && isRepost(it) ? repostOf(it) : "";
     const prof = rp ? xProfile(rp) : null;
-    const name = rp ? el("a", "pname", prof && prof.name ? prof.name : "@" + rp) : el("button", "pname", f.title);
-    if (rp) { name.href = "https://x.com/" + rp; name.target = "_blank"; name.rel = "noopener noreferrer"; name.dataset.xh = rp; }
-    else { name.type = "button"; name.dataset.view = "feed:" + f.id; if (f.x) name.dataset.xh = f.x; }
-    const time = el("time", null, ago(it.date));
-    time.dateTime = new Date(it.date).toISOString();
-    time.title = new Date(it.date).toLocaleString();
-    const sub = el("span", "psub");
-    const handle = rp ? "@" + rp : f.x ? (/^@\w+$/.test(it.author || "") ? it.author : "@" + f.x) : it.author && it.author !== f.title ? it.author : "";
-    if (f.x && isRepost(it)) {
-      frag.append(el("div", "repost", "↻ @" + f.x + " reposted"));
+    return {
+      feed: rp ? repostFeed(rp, prof) : f,
+      name: rp ? (prof && prof.name ? prof.name : "@" + rp) : f.title,
+      handle: rp ? "@" + rp : f.x ? "@" + f.x : it.author && it.author !== f.title ? it.author : host(f.siteUrl || f.url),
+      xh: rp || f.x || "", view: rp || f.x ? "" : "feed:" + f.id, date: it.date,
+      prio: f.priority && S.view !== "feed:" + f.id
+    };
+  }
+
+  // One post of a row: the picture (a line runs down from it to the next one), and its first line; the rest goes into
+  // the last child. o: { cls, small, feed, name, handle, xh | view, verb, date, prio, star, dot }
+  function stepEl(o) {
+    const step = el("div", "step" + (o.cls ? " " + o.cls : ""));
+    const rail = el("div", "rail");
+    const face = avatar(o.feed, o.small ? "small" : "");
+    const body = el("div", "sbody"), head = el("div", "shead");
+    const name = el("button", "pname", o.name);
+    name.type = "button";
+    for (const n of [face, name]) { if (o.xh) n.dataset.xh = o.xh; else if (o.view) n.dataset.view = o.view; }
+    rail.append(face);
+    head.append(name);
+    if (o.verb) head.append(el("span", "verb", o.verb));
+    else if (o.handle && o.handle !== o.name) head.append(el("span", "handle", o.handle));
+    if (o.date) {
+      const time = el("time", null, ago(o.date));
+      time.dateTime = new Date(o.date).toISOString();
+      time.title = new Date(o.date).toLocaleString();
+      head.append(time);
     }
-    if (f.priority && S.view !== "feed:" + f.id) sub.append(el("span", "prio", "Priority"), el("span", "dot", "·"));
-    if (handle) sub.append(el("span", "handle", handle), el("span", "dot", "·"));
-    sub.append(time);
-    who.append(name, sub);
-    let face = avatar(rp ? repostFeed(rp, prof) : f);
-    if (rp) { const a = el("a", "rpface"); a.href = "https://x.com/" + rp; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = rp; a.append(face); face = a; }
-    else { face.dataset.view = "feed:" + f.id; if (f.x) face.dataset.xh = f.x; }
-    head.append(face, who, el("span", "udot"));
-    frag.append(head);
-    return frag;
+    if (o.prio) head.append(el("span", "prio", "Priority"));
+    if (o.star) { const st = el("span", "pstar"); st.innerHTML = ICONS.star; st.title = "Starred"; head.append(st); }
+    if (o.dot) head.append(el("span", "udot"));
+    body.append(head);
+    step.append(rail, body);
+    return step;
   }
 
   // A post's text, poll, pictures or video, and the post it quotes
@@ -1827,11 +2133,16 @@
         box.append(img);
       }
       if (it.video) {
-        box.append(el("span", "play", "▶"));
+        box.append(playBadge());
         if (it.video.audio) box.append(el("span", "alabel", it.pos > 5 && !it.watched ? "Resume episode" : "Play episode"));
         if (it.video.ytOnly) box.append(el("span", "badge yt", "Plays on YouTube"));
         else if (it.watched) box.append(el("span", "badge", "Watched"));
-        else if (it.pos > 5 && it.dur) { const bar = el("span", "progress"); const fill = el("i"); fill.style.width = Math.min(100, it.pos / it.dur * 100) + "%"; bar.append(fill); box.append(bar); }
+        else if (it.ytDur && !it.video.audio) box.append(el("span", "badge", hms(it.ytDur)));
+        if (!it.video.ytOnly && !it.watched && it.pos > 5 && it.dur) {
+          const bar = el("span", "progress"), fill = el("i");
+          fill.style.width = Math.min(100, it.pos / it.dur * 100) + "%";
+          bar.append(fill); box.append(bar);
+        }
       }
       li.append(box);
     }
@@ -1839,12 +2150,9 @@
     if (it.quote) li.append(quoteStrip(it, textOnly));
   }
 
-  // ---------- A post and the comments on it, as one card ----------
-  const TALK_ICONS = {
-    reply: '<svg viewBox="0 0 24 24"><path d="M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1"/></svg>',
-    add: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
-    quote: '<svg viewBox="0 0 24 24"><path d="M9.500 7C6.500 8 5 10.200 5 13.500V17h5v-5H7.500M18.500 7c-3 1-4.500 3.200-4.500 6.500V17h5v-5h-2.500"/></svg>'
-  };
+  const playBadge = () => { const p = el("span", "play"); p.innerHTML = ICONS.play; return p; };
+
+  // ---------- A post and the comments on it, as one row ----------
   const sameHandle = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
   const openTalks = new Set();   // long conversations opened with "Show N more"
 
@@ -1880,7 +2188,8 @@
   }
 
   // What a card shows besides a single post: { parts: its posts, oldest first, above: the post the first one answers,
-  // label, steps: whether there's more than one post to show }. null for a post that isn't part of a conversation.
+  // op: who wrote the post it's all about, answers: whether that post isn't ours to show, steps: whether there's more
+  // than one post to show }. null for a post that isn't part of a conversation.
   function talkOf(it, f) {
     if (!f.x) return null;
     const seen = new Set();
@@ -1896,70 +2205,26 @@
     const above = isAnswer ? answeredPost(first, ff) : null;
     const authors = parts.map(i => authorOf(i, feedById(i.feedId) || f));
     const op = above ? above.handle : isAnswer ? to : authors[0].handle;
-    const who = new Map();
-    (isAnswer ? authors : authors.slice(1)).forEach(a => { if (!sameHandle(a.handle, op)) who.set(a.handle.toLowerCase(), a); });
-    return { parts, authors, above, op, who: [...who.values()], self: authors[authors.length - 1], repost: isRepost(it) ? f.x : "", steps: !!above || parts.length > 1 };
+    return { parts, authors, above, op, answers: isAnswer && !above, steps: !!above || parts.length > 1 };
   }
 
-  // The card's first line: "Maya replied", "Maya and Owen replied", "Culture Crave added to their post"
-  function talkLabel(t) {
-    const row = el("div", "talklabel");
-    const bold = (a) => { const b = el("b", null, a.name); b.dataset.xh = a.handle; return b; };
-    if (!t.who.length) { row.innerHTML = TALK_ICONS.add; row.append(el("span")); row.lastChild.append(bold(t.self), " added to their post"); }
-    else {
-      row.innerHTML = TALK_ICONS.reply;
-      const s = el("span");
-      s.append(bold(t.who[0]));
-      if (t.who.length === 2) s.append(" and ", bold(t.who[1]));
-      else if (t.who.length > 2) s.append(" and " + (t.who.length - 1) + " others");
-      s.append(" replied");
-      // The post itself isn't shown: at least say whose it is
-      if (!t.above && !t.steps && t.op) { const a = el("a", null, "@" + t.op); a.href = "https://x.com/" + t.op; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = t.op; s.append(" to ", a); }
-      row.append(s);
-    }
+  // The post it answers isn't shown (not found yet, can't be read, or by someone you blocked): at least say whose it is
+  function answerLine(t) {
+    const row = el("div", "answering");
+    if (sameHandle(t.op, t.authors[0].handle)) { row.textContent = "Adding to their own post"; return row; }
+    const a = el("a", null, "@" + t.op);
+    a.href = "https://x.com/" + t.op; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = t.op;
+    row.append("Replying to ", a);
     return row;
-  }
-
-  // One post of a conversation: the picture with the line running down from it, and the post beside it
-  function talkStep(o) {
-    const step = el("div", "step" + (o.cls ? " " + o.cls : ""));
-    const rail = el("div", "rail");
-    const face = avatar(o.feed, o.small ? "small" : "");
-    face.dataset.xh = o.handle;
-    rail.append(face);
-    const body = el("div", "sbody"), head = el("div", "shead");
-    const name = el("button", "pname", o.name);
-    name.type = "button"; name.dataset.xh = o.handle;
-    head.append(name);
-    if (o.verb) head.append(el("span", "verb", o.verb));
-    const sub = el("span", "psub");
-    if (o.prio) sub.append(el("span", "prio", "Priority"), el("span", "dot", "·"));
-    if (!o.verb) sub.append(el("span", "handle", "@" + o.handle));
-    if (o.date) {
-      const time = el("time", null, ago(o.date));
-      time.dateTime = new Date(o.date).toISOString();
-      time.title = new Date(o.date).toLocaleString();
-      if (!o.verb) sub.append(el("span", "dot", "·"));
-      sub.append(time);
-    }
-    if (o.star) { const st = el("span", "pstar", "★"); st.title = "Starred"; sub.append(st); }
-    head.append(sub);
-    body.append(head);
-    step.append(rail, body);
-    return step;
   }
 
   // Draws a conversation into its card; returns where the card's buttons go (under its newest post)
   function drawTalk(li, it, f, t) {
     li.classList.add("talk");
-    if (t.repost) li.append(el("div", "repost", "↻ @" + t.repost + " reposted"));
-    const label = talkLabel(t);
-    label.append(el("span", "grow"), el("span", "udot"));
-    li.append(label);
     let before = "";
     // The post it's about, when it isn't one of the new ones: short and quiet, since it's only there for context
     if (t.above) {
-      const p = t.above, step = talkStep({ cls: "above", small: true, feed: p.feed, name: p.name, handle: p.handle, date: p.date });
+      const p = t.above, step = stepEl({ cls: "above", small: true, feed: p.feed, name: p.name, xh: p.handle, date: p.date });
       step.dataset.above = "1";
       const row = el("div", "abody"), text = Parse.plain(p.html, 300);
       row.append(el("p", "ptext", text || (p.video ? "Video" : p.image ? "Picture" : "Post")));
@@ -1982,9 +2247,10 @@
         return li.append(more);
       }
       const pf = feedById(p.feedId) || f, a = t.authors[i], again = sameHandle(a.handle, before);
-      const step = talkStep({ small: again, verb: again ? "added" : "", feed: a.feed, name: a.name, handle: a.handle, date: p.date, prio: pf.priority && S.view !== "feed:" + pf.id && p.key === it.key, star: p.star && p.key !== it.key });
+      const step = stepEl({ small: again, verb: again ? "added" : "", feed: a.feed, name: a.name, handle: "@" + a.handle, xh: a.handle, date: p.date, dot: p.key === it.key, prio: pf.priority && S.view !== "feed:" + pf.id && p.key === it.key, star: p.star && p.key !== it.key });
       step.dataset.part = p.key;
       last = step.lastChild;
+      if (!i && t.answers) last.append(answerLine(t));
       postBody(last, p, pf);
       li.append(step);
       before = a.handle;
@@ -1998,7 +2264,7 @@
     img.src = src; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
     img.onerror = () => { if (video) img.remove(); else box.remove(); };
     box.append(img);
-    if (video) box.append(el("span", "play", "▶"));
+    if (video) box.append(playBadge());
     return box;
   }
 
@@ -2138,7 +2404,7 @@
     $("lightbox").hidden = true;
     zoomTo(1);
     $("lb-img").removeAttribute("src");
-    if (!fromHistory && history.state && history.state.lightbox) { LB.closing = true; history.back(); }
+    if (!fromHistory && history.state && history.state.lightbox) { LB.closing = true; stepBack(); }
   }
   $("lb-close").onclick = () => closeLightbox();
   $("lb-prev").onclick = (e) => { e.stopPropagation(); stepLightbox(-1); };
@@ -2285,7 +2551,7 @@
     const rpOf = it.virtual ? it.quoteAuthor.handle : f.x && isRepost(it) ? repostOf(it) : null;
     if (rpOf) {
       const pr = xProfile(rpOf);
-      if (!it.virtual) head.append(el("div", "repost", "↻ @" + f.x + " reposted"));
+      if (!it.virtual) head.append(repostLine(f));
       const nm = it.virtual && it.quoteAuthor.name ? it.quoteAuthor.name : pr && pr.name ? pr.name : "@" + rpOf;
       src.append(avatar(repostFeed(rpOf, pr || { name: nm })), el("span", null, nm));
     } else src.append(avatar(f), el("span", null, f.title));
@@ -2301,7 +2567,14 @@
     } else h.textContent = it.title;
     const by = el("p", "byline", [it.author, it.date ? new Date(it.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : ""].filter(Boolean).join(" · "));
     // A social post's title only repeats its text: show the text once
-    if (isMicro(it, f)) { head.append(src, by); head.classList.add("micro"); }
+    const social = !!it.virtual || isMicro(it, f), who = rpOf || (social && f.x);
+    art.classList.toggle("social", social);
+    if (social) {
+      if (who) src.lastChild.append(el("small", null, "@" + who));
+      head.append(src);
+      if (it.author && it.author !== f.title && !who) src.lastChild.append(el("small", null, it.author));
+      by.textContent = it.date ? new Date(it.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+    }
     // A reply: whom it answers, and (above it) the post it answers. Reposts and quoted posts are looked up.
     const xh = it.virtual ? it.quoteAuthor.handle : f.x ? rpOf || f.x : "";
     const xid = it.virtual ? it.quoteAuthor.id : f.x ? xPostId(it) : "";
@@ -2313,7 +2586,7 @@
       // The X session said which post it answers, and you have it: no lookup needed
       if (parentSlot && !parentSlot.firstChild && !it.virtual && it.re) { const p = answeredPost(it, f); if (p) parentSlot.append(parentEl(p, f)); }
     }
-    else head.append(src, h, by);
+    if (!social) head.append(src, h, by);
     const content = el("div", "content");
     const clean = Parse.sanitize(it.html, it.link || f.siteUrl);
     content.innerHTML = clean;
@@ -2332,12 +2605,14 @@
     if (!Parse.plain(clean).length && !content.querySelector("img") && !it.video) content.append(el("p", "muted", "This feed only shares a headline."));
     art.append(head, content);
     if (parentSlot) art.prepend(parentSlot);
+    drawHighlights(content, it);
     if ((RM.full && it.full) || RM.tr) drawContent(it, f); else fullBar(it, f);
     if (f.fullText && !it.full && canFull(it, f) && !feedHasAll(it)) loadFull(it, f, true);
     if (it.poll) art.append(pollEl(it.poll, true));
     // No poll in the feed: the post's page may have one
     else if (xh && xid) art.append(replySlot("poll", xid, xh, false, f));
     if (it.quote) art.append(quoteEl(it, true, textOnly));
+    if (social && by.textContent) art.append(by);
     if (it.link) {
       const more = el("a", "btn readmore", (it.video && it.video.kind === "youtube" ? "Watch on " : "Read on ") + (host(viewLink(it.link, f)) || "the site"));
       more.href = viewLink(it.link, f); more.target = "_blank"; more.rel = "noopener noreferrer";
@@ -3338,7 +3613,7 @@
     card.setAttribute("aria-label", "Open the post it replies to");
     card.onclick = () => openPost(p, f ? f.id : "");
     card.onkeydown = (e) => { if (e.key === "Enter") { e.stopPropagation(); card.onclick(); } };
-    card.append(el("div", "plabel", "↩ The post it replies to"));
+    card.append(el("div", "plabel", "The post it replies to"));
     const prof = p.handle ? xProfile(p.handle) : null;
     const head = el("div", "qhead");
     head.append(avatar(repostFeed(p.handle, prof && prof.icon ? { ...prof, name: p.name || prof.name } : { name: p.name || p.handle }), "qav"),
@@ -3351,7 +3626,7 @@
       const img = el("img"); img.src = p.image; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
       img.onerror = () => { if (p.video) img.remove(); else box.remove(); };
       box.append(img);
-      if (p.video) box.append(el("span", "play", "▶"));
+      if (p.video) box.append(playBadge());
       card.append(box);
     }
     return card;
@@ -3377,8 +3652,8 @@
     const row = el("div", "replyto");
     const a = el(plain ? "b" : "a", null, "@" + h);
     if (!plain) { a.href = "https://x.com/" + h; a.target = "_blank"; a.rel = "noopener noreferrer"; a.dataset.xh = h; }
-    if (own && own.toLowerCase() === h.toLowerCase()) row.append(el("span", "ricon", "🧵"), document.createTextNode(" Continues "), a, document.createTextNode("’s thread"));
-    else row.append(el("span", "ricon", "💬"), document.createTextNode(" Comment on "), a, document.createTextNode("’s post"));
+    if (own && own.toLowerCase() === h.toLowerCase()) row.append("Continues ", a, "’s thread");
+    else row.append("Replying to ", a);
     return row;
   }
 
@@ -3398,7 +3673,7 @@
     }
     const info = [poll.votes.toLocaleString() + (poll.votes === 1 ? " vote" : " votes")];
     if (poll.status) info.push(poll.status);
-    box.append(el("div", "pollinfo", "📊 Poll · " + info.join(" · ")));
+    box.append(el("div", "pollinfo", info.join(" · ")));
     return box;
   }
 
@@ -3412,7 +3687,6 @@
     card.setAttribute("aria-label", "Open the quoted post");
     if (q.image && !textOnly) card.append(thumbEl(q.image, q.video));
     const box = el("div", "qbox"), line = el("div", "qline");
-    line.innerHTML = TALK_ICONS.quote;
     const prof = q.handle && !q.name ? xProfile(q.handle) : null;
     const name = el("b", null, q.name || (prof && prof.name) || "@" + q.handle);
     if (q.handle) name.dataset.xh = q.handle;
@@ -3422,7 +3696,7 @@
     if (q.id) line.append(replySlot("quoted", q.id, q.handle, true));
     box.append(line);
     const text = Parse.plain(q.html, 200).replace(/\s+/g, " ");
-    box.append(el("div", "qsnip", (q.poll ? "📊 " : "") + (text || (q.poll ? "Poll" : q.video ? "Video" : q.image ? "Picture" : "Post"))));
+    box.append(el("div", "qsnip", (text || (q.poll ? "Poll" : q.video ? "Video" : q.image ? "Picture" : "Post"))));
     card.append(box);
     return card;
   }
@@ -3452,7 +3726,7 @@
       // A video keeps its box and ▶ even if the thumbnail doesn't load; a picture that fails goes
       img.onerror = () => { if (q.video) img.remove(); else box.remove(); };
       box.append(img);
-      if (q.video) box.append(el("span", "play", "▶"));
+      if (q.video) box.append(playBadge());
       card.append(box);
     }
     return card;
@@ -3479,7 +3753,7 @@
         asked = true;
         try { await xapiCall(S.settings.xAuth, [{ handle: h, id: "" }], (x) => { r = x; }, "profile"); }
         catch (e) { why = e.message; }
-        if (r && r.ok) { got = Parse.xAccount(r.body); if (!got) why = "X's answer had no profile I could read"; }
+        if (r && r.ok) { got = Parse.xAccount(r.body); if (got && learnProfiles([{ handle: h, name: got.name, icon: got.icon }])) renderList(true); if (!got) why = "X's answer had no profile I could read"; }
         else if (r) why = r.error || "";
         if (r && r.status === 404) { const gone = { failed: why, at: Date.now() }; XB.set(k, gone); return gone; }
       }
@@ -3721,6 +3995,21 @@
     });
   }
 
+  // Names and pictures that came with X's own answers (who wrote a reposted or quoted post, an opened account card):
+  // no lookup needed for those. Returns whether any is new.
+  function learnProfiles(people) {
+    let fresh = false;
+    for (const p of people || []) {
+      const k = p.handle.toLowerCase(), had = XP.get(k);
+      xpWanted.delete(p.handle);
+      if (!p.name || (had && !had.failed && had.name === p.name && had.icon === p.icon && Date.now() - had.at < 86400000)) continue;
+      if (!had || had.failed || had.name !== p.name || had.icon !== p.icon) fresh = true;
+      XP.set(k, { name: p.name, icon: p.icon || "", at: Date.now() });
+    }
+    if (fresh) Store.set("xprofiles", Object.fromEntries(XP));
+    return fresh;
+  }
+
   async function lookupProfiles() {
     if (xpBusy || !xpWanted.size || !nitterOn()) return;
     xpBusy = true;
@@ -3746,20 +4035,25 @@
   function menu(title, sub, items) {
     const d = $("a-menu"), body = $("a-menu-body");
     body.textContent = "";
-    body.append(el("h2", null, title));
+    if (title) body.append(el("h2", null, title));
     if (sub) body.append(el("p", null, sub));
+    d.setAttribute("aria-label", title || "More");
     const list = el("div", "mmenu");
     for (const it of items) {
       if (!it) continue;
       if (it.node) { list.append(it.node); continue; }
-      const b = el("button", "mmitem" + (it.danger ? " danger" : "") + (it.on != null ? " tick" + (it.on ? " on" : "") : ""));
+      if (it.sep) { list.append(el("hr")); continue; }
+      const b = el("button", "mmitem" + (it.icon ? " pic" : "") + (it.danger ? " danger" : "") + (it.on != null ? " tick" + (it.on ? " on" : "") : ""));
       b.type = "button";
+      if (it.icon) b.innerHTML = ICONS[it.icon];
       b.append(el("span", null, it.label));
       if (it.hint) b.append(el("small", null, it.hint));
       b.onclick = () => { if (!it.keep) d.close(); it.fn(b); };
       list.append(b);
     }
     body.append(list);
+    // (A post's ⋯ has no title and no Close: a tap beside it, Back or Escape closes it)
+    if (!title) { if (!d.open) d.showModal(); return body; }
     const close = el("button", "btn", "Close");
     close.type = "button";
     close.onclick = () => d.close();
@@ -3769,6 +4063,98 @@
     if (!d.open) d.showModal();
     return body;
   }
+
+  // ⋯ on a post in the list: everything that isn't star, read later or share
+  function postMenu(it) {
+    const f = feedById(it.feedId) || { title: "" }, unread = cardUnread(it.key);
+    const open = (then) => () => setTimeout(() => { openArticle(it.key); then(); }, 0);
+    const others = new Set(whoElse(it).map(i => i.feedId)).size, away = f.snoozeUntil > Date.now();
+    menu("", "", [
+      { icon: "speak", label: "Listen to this post", fn: open(() => { if (!Speak.on) listen(); }) },
+      { icon: "globe", label: "Translate", hint: langName(myLang()), fn: open(translateOpen) },
+      canFull(it, f) ? { icon: "text", label: "Show the full article", fn: open(() => { if (!RM.full) loadFull(it, f); }) } : null,
+      { icon: "pen", label: hasNotes(it) ? "Highlights and note" : "Highlight or add a note", fn: () => setTimeout(() => editNote(it), 0) },
+      { sep: true },
+      others ? { icon: "compare", label: "Who else posted about this", hint: others + (others === 1 ? " account" : " accounts"), fn: () => selectView("who:" + it.key) } : null,
+      { icon: "bell", label: "Alerts from " + (f.x ? "X" : "this account"), hint: f.notify ? "On" : "Off", fn: async () => { if (await setNotify(f, !f.notify)) toast(f.notify ? "You'll be alerted when " + f.title + " posts" : "No more alerts from " + f.title); } },
+      away ? { icon: "moon", label: "Show this account again", fn: () => hideFor(f, 0) } : { icon: "moon", label: "Hide this account for a while", fn: () => setTimeout(() => hideMenu(f), 0) },
+      { sep: true },
+      { icon: "read", label: unread ? "Mark as read" : "Mark as unread", fn: () => setRead(it, unread) },
+      it.link ? { icon: "open", label: "Open on " + (host(viewLink(it.link, f)) || "its site"), fn: () => window.open(viewLink(it.link, f), "_blank", "noopener") } : null
+    ]);
+  }
+
+  // ---------- Who else posted about this ----------
+  // Posts of other accounts within three days that link to the same page, quote or answer the same post, or share enough
+  // of the words that are rare in everything posted in those days (names, places, numbers). Worked out on this device.
+  const COMMON = new Set(("the and for that with this from have has are was were will not but you your our out its his her she him they them their what when who how why can all new more than about into over after just like "
+    + "been being would could should there here where which while also some any one two get got make made says said say now today via amp per day week year first last best people time back still even only most "
+    + "les des une est pour dans par sur pas que qui aux avec son ses plus vous nous und der die das ist mit von den ein eine nicht auf für los las del una con por para como más").split(/\s+/));
+  const wordCache = new WeakMap();
+  function topicWords(it) {
+    let w = wordCache.get(it);
+    if (w) return w;
+    const text = ((isMicro(it, feedById(it.feedId)) ? "" : it.title + " ") + Parse.plain((it.html || "").slice(0, 3000), 400)).replace(/https?:\/\/\S+|^R to @\w+:|^RT @\w+:/g, " ").toLowerCase();
+    w = new Set((text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).map(x => x.replace(/['’]s$/, "")).filter(x => (x.length > 2 || /^\d\d/.test(x)) && !COMMON.has(x)));
+    wordCache.set(it, w);
+    return w;
+  }
+  // Their words are worked out ahead, a few at a time while nothing else is going on, so ⋯ opens at once
+  const idle = window.requestIdleCallback ? (fn) => requestIdleCallback(fn, { timeout: 4000 }) : (fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 200);
+  let warming = false;
+  function warmWords() {
+    if (warming) return;
+    const since = Date.now() - 4 * 86400000, todo = [...S.items.values()].filter(i => i.date > since && !wordCache.has(i));
+    if (!todo.length) return;
+    warming = true;
+    const go = (d) => {
+      do { const i = todo.pop(); if (i) { topicWords(i); sameSubject(i); } } while (todo.length && d.timeRemaining() > 3);
+      if (todo.length) idle(go); else warming = false;
+    };
+    idle(go);
+  }
+  const subjectCache = new WeakMap();
+  function sameSubject(it) {
+    const had = subjectCache.get(it);
+    if (had) return had;
+    const out = new Set([it.link && it.link.replace(/^https?:\/\/(www\.)?|[?#].*$|\/$/g, "")]), f = feedById(it.feedId);
+    if (f && f.x) { const id = xPostId(it); if (id) out.add(id); if (it.re) out.add(it.re); }
+    if (it.quote && it.quote.id) out.add(it.quote.id);
+    for (const m of (it.html || "").matchAll(/href="https?:\/\/(?:www\.)?([^"?#]{12,}?)\/?(?:[?#][^"]*)?"/g)) if (!/^t\.co|^(x|twitter)\.com|nitter/.test(m[1]) && m[1].slice(m[1].indexOf("/")).length > 9 && m[1].includes("/")) out.add(m[1]);
+    out.delete(""); out.delete(undefined); out.delete(null);
+    subjectCache.set(it, out);
+    return out;
+  }
+  const whoCache = new Map();
+  function whoElse(it) {
+    const had = whoCache.get(it.key);
+    if (had && Date.now() - had.at < 60000) return had.list;
+    const hide = hider(), near = [...S.items.values()].filter(i => Math.abs(i.date - it.date) < 3 * 86400000 && !hide(i));
+    const often = new Map();
+    for (const i of near) for (const w of topicWords(i)) often.set(w, (often.get(w) || 0) + 1);
+    const weight = (w) => Math.log(1 + near.length / (often.get(w) || 1));
+    const size = (words) => { let n = 0; for (const w of words) n += weight(w) ** 2; return Math.sqrt(n); };
+    const mine = topicWords(it), mySize = size(mine), subject = sameSubject(it), found = new Map();
+    for (const i of near) {
+      if (i.feedId === it.feedId) continue;
+      let score = 0;
+      if ([...sameSubject(i)].some(x => subject.has(x))) score = 2;
+      else {
+        const shared = [...topicWords(i)].filter(w => mine.has(w));
+        if (shared.length < 3) continue;
+        let n = 0;
+        for (const w of shared) n += weight(w) ** 2;
+        score = n / (mySize * size(topicWords(i)));
+        if (score < .2) continue;
+      }
+      const best = found.get(i.feedId);
+      if (!best || score > best.score) found.set(i.feedId, { it: i, score });
+    }
+    const list = [...found.values()].sort((a, b) => b.score - a.score).slice(0, 20).map(x => x.it);
+    whoCache.set(it.key, { at: Date.now(), list });
+    return list;
+  }
+  const whoKeys = (key) => { const it = S.items.get(key); return new Set(it ? [key, ...whoElse(it).map(i => i.key)] : []); };
 
   // ---------- Read later ----------
 
@@ -3789,8 +4175,12 @@
 
   const tagList = (s) => [...new Set((s || "").split(/[,\s]+/).map(t => t.replace(/^#+/, "").trim().toLowerCase()).filter(Boolean))].slice(0, 12);
 
+  const hasNotes = (it) => !!(it.note || (it.tags && it.tags.length) || (it.hl && it.hl.length));
+
   function noteEl(it) {
     const box = el("div", "pnote");
+    for (const t of (it.hl || []).slice(0, 3)) box.append(el("blockquote", null, t));
+    if (it.hl && it.hl.length > 3) box.append(el("p", "muted", "and " + (it.hl.length - 3) + " more"));
     if (it.tags && it.tags.length) {
       const tags = el("div", "ptags");
       for (const t of it.tags) { const b = el("button", "ptag", "#" + t); b.type = "button"; b.dataset.tag = t; tags.append(b); }
@@ -3799,6 +4189,84 @@
     if (it.note) box.append(el("p", null, it.note));
     return box;
   }
+
+  // Passages you highlighted in a post. They're kept with the star, like notes, and drawn in the open post wherever
+  // their text is found (spaces and line breaks don't matter)
+  function saveHighlights(it, list) {
+    if (list.length) it.hl = list; else delete it.hl;
+    if (list.length && !it.star) setStar(it, true);
+    else { saveItems([it]); Account.itemChanged(it, "star"); }
+    redrawRow(it);
+    renderCounts();
+    if (S.current === it.key) { const c = $("article").querySelector(".content"); if (c) drawHighlights(c, it); }
+  }
+  function drawHighlights(content, it) {
+    for (const m of content.querySelectorAll("mark.hl")) m.replaceWith(...m.childNodes);
+    content.normalize();
+    (it.hl || []).forEach((text, i) => {
+      // All the text, with each character's place in the page; runs of spaces count as one
+      const spots = [];
+      let all = "", space = true;
+      const walk = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      for (let n; (n = walk.nextNode());) {
+        for (let k = 0; k < n.data.length; k++) {
+          const c = /\s/.test(n.data[k]) ? " " : n.data[k];
+          if (c === " " && space) continue;
+          space = c === " ";
+          all += c; spots.push([n, k]);
+        }
+        // Words of two paragraphs don't run together
+        if (!space && n.parentNode.lastChild === n) { all += " "; spots.push([n, n.data.length]); space = true; }
+      }
+      const want = text.replace(/\s+/g, " ").trim(), at = all.indexOf(want);
+      if (!want || at < 0) return;
+      const parts = new Map();
+      for (const [n, k] of spots.slice(at, at + want.length)) { const r = parts.get(n); if (r) r[1] = k + 1; else parts.set(n, [k, k + 1]); }
+      for (const [n, [from, to]] of parts) {
+        if (from >= n.data.length) continue;
+        const mid = n.splitText(from);
+        mid.splitText(Math.min(to, n.data.length + mid.data.length) - from);
+        const m = el("mark", "hl");
+        m.dataset.hl = i;
+        mid.replaceWith(m);
+        m.append(mid);
+      }
+    });
+  }
+  // Select text in the open post: a Highlight button
+  let picked = "";
+  const pickedText = () => {
+    const sel = getSelection(), content = $("article").querySelector(".content"), it = S.items.get(S.current);
+    if (!sel || sel.isCollapsed || !content || !it || it.virtual || !document.body.classList.contains("reading") || !content.contains(sel.getRangeAt(0).commonAncestorContainer)) return "";
+    const t = sel.toString().replace(/\s+/g, " ").trim();
+    return t.length > 1 && t.length <= 2000 ? t : "";
+  };
+  document.addEventListener("selectionchange", () => {
+    const t = pickedText();
+    if (t) picked = t;
+    $("hl-btn").hidden = !t;
+  });
+  $("hl-btn").addEventListener("pointerdown", (e) => e.preventDefault());     // the selection stays
+  $("hl-btn").onclick = () => {
+    const it = S.items.get(S.current), t = picked;
+    $("hl-btn").hidden = true;
+    if (!it || !t) return;
+    getSelection().removeAllRanges();
+    if ((it.hl || []).includes(t)) return;
+    saveHighlights(it, [...(it.hl || []), t].slice(-50));
+    toast("Highlighted", "Undo", () => saveHighlights(it, (it.hl || []).filter(x => x !== t)));
+  };
+  $("article").addEventListener("click", (e) => {
+    const m = e.target.closest("mark.hl"), it = S.items.get(S.current);
+    if (!m || !it || e.target.closest("a") || !getSelection().isCollapsed) return;
+    const t = (it.hl || [])[+m.dataset.hl];
+    if (!t) return;
+    menu("", "", [
+      { icon: "pen", label: "Add a note", fn: () => setTimeout(() => editNote(it), 0) },
+      { icon: "text", label: "Copy", fn: () => navigator.clipboard.writeText(t).then(() => toast("Copied"), () => toast("Couldn't copy")) },
+      { icon: "out", label: "Remove highlight", danger: true, fn: () => saveHighlights(it, it.hl.filter(x => x !== t)) }
+    ]);
+  });
 
   function editNote(it) {
     if (!it || it.virtual) return;
@@ -3811,6 +4279,22 @@
     const lab1 = el("label", null, "Note"); lab1.append(note);
     const lab2 = el("label", null, "Tags"); lab2.append(tags);
     form.append(lab1, lab2);
+    let hl = [...(it.hl || [])];
+    const marks = el("div", "hllist");
+    const drawMarks = () => {
+      marks.textContent = "";
+      for (const t of hl) {
+        const q = el("blockquote", null, t), x = el("button", "icon");
+        x.type = "button"; x.title = "Remove this highlight"; x.setAttribute("aria-label", x.title);
+        x.innerHTML = svgIcon('<path d="M6 6l12 12M18 6 6 18"/>');
+        x.onclick = () => { hl = hl.filter(y => y !== t); drawMarks(); };
+        const row = el("div"); row.append(q, x);
+        marks.append(row);
+      }
+      if (!hl.length) marks.append(el("p", "hint", "To highlight, open the post, select some text and tap Highlight."));
+    };
+    drawMarks();
+    form.prepend(marks);
     if (known.length) {
       const pick = el("div", "ptags pick");
       for (const t of known) {
@@ -3831,15 +4315,17 @@
       it.tags = tagList(tags.value);
       if (!it.note) delete it.note;
       if (!it.tags.length) delete it.tags;
+      if (hl.length) it.hl = hl; else delete it.hl;
       // Notes and tags belong to starred posts: adding one stars the post
-      if ((it.note || it.tags) && !it.star) setStar(it, true);
+      if (hasNotes(it) && !it.star) setStar(it, true);
       else { saveItems([it]); Account.itemChanged(it, "star"); }
       $("a-menu").close();
-      const old = document.querySelector('.post[data-key="' + CSS.escape(it.key) + '"]');
-      if (old) old.replaceWith(itemRow(it));
-      if (S.view === "starred") renderList(true);
+      redrawRow(it);
+      renderCounts();
+      if (S.current === it.key) { const c = $("article").querySelector(".content"); if (c) drawHighlights(c, it); }
+      if (S.view === "starred" || S.view === "notes") renderList(true);
     };
-    const body = menu(it.star ? "Note and tags" : "Star with a note", it.title, []);
+    const body = menu(hasNotes(it) ? "Highlights and note" : "Add a note", isMicro(it, feedById(it.feedId)) ? Parse.plain(it.html, 120) : it.title, []);
     body.querySelector(".mmenu").replaceWith(form);
     setTimeout(() => note.focus(), 50);
   }
@@ -3870,7 +4356,8 @@
     const t = e.target.closest(".ptag[data-tag]");
     if (!t) return;
     e.stopPropagation();
-    S.starTag = t.dataset.tag;
+    if (S.view === "starred") { S.starTag = t.dataset.tag; return renderList(); }
+    S.nextTag = t.dataset.tag;
     selectView("starred");
   }, true);
 
@@ -3911,7 +4398,7 @@
   $("smart-list").addEventListener("click", (e) => { const b = e.target.closest(".nav"); if (b) selectView(b.dataset.view); });
 
   async function saveSearch(q) {
-    const r = await ask({ title: "Save this search", text: "It gets its own timeline in the menu: every post with “" + q + "”. Separate several words with commas to match any of them.", input: q, placeholder: "Name", ok: "Save" });
+    const r = await ask({ title: "Save this search", text: "It gets its own timeline in Explore: every post with “" + q + "”. Separate several words with commas to match any of them.", input: q, placeholder: "Name", ok: "Save" });
     if (r.action !== "ok") return;
     const x = { id: uid(), name: r.value || q, q };
     S.settings.smart = [...smartList(), x];
@@ -3919,7 +4406,7 @@
     $("search").value = ""; S.query = ""; $("search-box").hidden = true; $("search-btn").setAttribute("aria-pressed", false);
     renderFeeds();
     selectView("smart:" + x.id);
-    toast("Saved: find it in the menu under Saved searches");
+    toast("Saved: find it in Explore");
   }
 
   function editSmart(x) {
@@ -4009,6 +4496,7 @@
       const h = content.querySelector("h1, h2");
       if (h && norm(h.textContent) === norm(it.title) && norm(content.textContent).startsWith(norm(h.textContent))) h.remove();
     }
+    drawHighlights(content, it);
     if (RM.tr) await translateInto(content, RM.tr);
     fullBar(it, f);
   }
@@ -4196,14 +4684,18 @@
     const it = S.items.get(S.current);
     if (!it) return;
     const f = feedById(it.feedId) || {};
-    menu(it.title.length > 80 ? it.title.slice(0, 80) + "…" : it.title, f.title || "", [
-      canFull(it, f) ? (RM.full ? { label: "Show the feed's version", fn: () => { RM.full = false; openArticle(it.key); } } : { label: "Load the full article", hint: "From " + host(it.link), fn: () => loadFull(it, f) }) : null,
-      RM.tr ? { label: "Show original", fn: () => { RM.tr = null; openArticle(it.key); } } : { label: "Translate to " + langName(myLang()), fn: translateOpen },
-      { label: Speak.on ? "Stop reading aloud" : "Listen", fn: listen },
-      { label: "Text size and font", hint: textLabel(), fn: () => setTimeout(textMenu, 0) },
-      it.virtual ? null : { label: it.later ? "Remove from Read later" : "Read later", fn: () => setLater(it, !it.later, true) },
-      it.virtual ? null : { label: it.note || (it.tags && it.tags.length) ? "Edit note and tags" : it.star ? "Add a note or tags" : "Star with a note or tags", fn: () => setTimeout(() => editNote(it), 0) },
-      { label: "Share", fn: () => share(it) }
+    const others = it.virtual ? 0 : new Set(whoElse(it).map(i => i.feedId)).size;
+    menu("", "", [
+      { icon: "speak", label: Speak.on ? "Stop reading aloud" : "Listen to this post", fn: listen },
+      RM.tr ? { icon: "globe", label: "Show the original", fn: () => { RM.tr = null; openArticle(it.key); } } : { icon: "globe", label: "Translate", hint: langName(myLang()), fn: translateOpen },
+      canFull(it, f) ? (RM.full ? { icon: "text", label: "Show the feed's version", fn: () => { RM.full = false; openArticle(it.key); } } : { icon: "text", label: "Show the full article", fn: () => loadFull(it, f) }) : null,
+      { icon: "size", label: "Text size and font", hint: textLabel(), fn: () => setTimeout(textMenu, 0) },
+      it.virtual ? null : { icon: "pen", label: hasNotes(it) ? "Highlights, note and tags" : "Add a note or tags", fn: () => setTimeout(() => editNote(it), 0) },
+      { sep: true },
+      others ? { icon: "compare", label: "Who else posted about this", hint: others + (others === 1 ? " account" : " accounts"), fn: () => selectView("who:" + it.key) } : null,
+      it.virtual ? null : { icon: "read", label: it.read ? "Mark as unread" : "Mark as read", fn: () => setRead(it, !it.read) },
+      { icon: "share", label: "Share", fn: () => share(it) },
+      it.link ? { icon: "open", label: "Open on " + (host(viewLink(it.link, f)) || "its site"), fn: () => window.open(viewLink(it.link, f), "_blank", "noopener") } : null
     ]);
   }
   $("reader-more").onclick = readerMenu;
@@ -4267,7 +4759,7 @@
   function openFromOutside(what) {
     if (!what) return;
     if (S.items.has(what)) openArticle(what);
-    else if (/^(feed|group|smart):/.test(what) || ["today", "later", "starred"].includes(what)) selectView(what);
+    else if (/^(feed|group|smart):/.test(what) || ["today", "later", "starred", "notes", "explore"].includes(what)) selectView(what);
   }
   window.ReaderOpen = openFromOutside;
   if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.open != null) openFromOutside(e.data.open); });
@@ -4355,8 +4847,15 @@
     box.textContent = "";
     if ($("add-url").value.trim()) return;
     box.append(el("h3", null, "Suggestions"));
+    const into = el("div");
+    suggestInto(into);
+    box.append(into);
+  }
+  // Suggested feeds, by topic (the + window and Explore)
+  function suggestInto(box) {
+    box.textContent = "";
     const chips = el("div", "gchips");
-    CATALOG.forEach(([name], i) => { const b = el("button", "gchip" + (i === suggestTopic ? " active" : ""), name); b.type = "button"; b.onclick = () => { suggestTopic = i; renderSuggest(); }; chips.append(b); });
+    CATALOG.forEach(([name], i) => { const b = el("button", "gchip" + (i === suggestTopic ? " active" : ""), name); b.type = "button"; b.onclick = () => { suggestTopic = i; const x = chips.scrollLeft; suggestInto(box); box.querySelector(".gchips").scrollLeft = x; }; chips.append(b); });
     box.append(chips);
     const list = notFollowed(CATALOG[suggestTopic][1]);
     const ul = el("div", "sglist");
@@ -4537,10 +5036,68 @@
 
   // ---------- Views / navigation ----------
 
+  // The tabs at the bottom are where you start from; an account's page, Starred, a saved search and so on open over
+  // them. trail holds the views under this one, and the browser's history gets one step per view in it (its number in
+  // state.n), so Back walks the trail and, from Home, leaves. Every popup, open post, drawer and settings page has a
+  // step of its own on top; steps left behind when a view was reached another way are dropped (settleHistory).
+  const trail = [];
+  let depth = 0, dropping = false, stepping = false, settleTimer = 0;
+  // A step back we take ourselves: nothing else touches the history until it has happened
+  const stepBack = () => { stepping = true; history.back(); };
+  const overlaid = () => !!document.querySelector("dialog[open]") || !$("lightbox").hidden || ["drawer", "reading", "insettings", "nowplaying"].some(c => document.body.classList.contains(c)) || Music.deep();
+  function here() {
+    const tl = $("timeline"), edge = tl.getBoundingClientRect().top;
+    const row = S.view === "music" || tl.scrollTop < 1 ? null : [...$("items").querySelectorAll(".post")].find(r => r.getBoundingClientRect().bottom > edge + 1);
+    return { view: S.view, query: S.query, ptab: S.ptab, tag: S.starTag || "", top: S.view === "music" ? 0 : tl.scrollTop, key: row && row.dataset.key, off: row ? row.getBoundingClientRect().top - edge : 0 };
+  }
+  function settleHistory() {
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      if (stepping || dropping || dialogStep || LB.closing || overlaid()) return;      // (runs again when that is over)
+      const st = history.state;
+      if ((st && st.n == null) || depth > trail.length) { dropping = true; stepBack(); return; }
+      while (depth < trail.length) history.pushState({ n: ++depth }, "");
+    }, 40);
+  }
+  // A step back in the history that isn't a popup, a post… closing: back to the view it was pushed from
+  function viewBack() {
+    const st = history.state;
+    if (st && st.n == null) { dropping = false; return settleHistory(); }
+    const n = (st && st.n) || 0, was = depth;
+    depth = n;
+    if (dropping) { dropping = false; return settleHistory(); }
+    if (n < was) {
+      if (trail.length > n) { const to = trail[n]; trail.length = n; showView(to); }
+    }
+    settleHistory();
+  }
+
+  // Listen opens on the one you used last, on this device
+  const listenLast = () => { try { return localStorage.getItem("listen"); } catch (e) { return ""; } };
+
   function selectView(view) {
-    if (document.body.classList.contains("insettings")) { closeSettings(); if (history.state && history.state.settings) history.replaceState(null, ""); }
-    if (view !== "starred" && S.view === "starred") S.starTag = "";
+    if (view === "listen") view = listenLast() === "music" ? "music" : "podcasts";
+    if (view === S.view && !document.body.classList.contains("insettings") && !document.body.classList.contains("reading")) { closeDrawer(); return view === "music" ? Music.show() : renderList(); }
+    if (view === "all") trail.length = 0;
+    else if (isRoot(view)) { trail.length = 0; trail.push({ view: "all" }); }
+    else if (view !== S.view && trail.length < 40) trail.push(here());
+    showView({ view });
+    settleHistory();
+  }
+
+  // to: { view } for a new view, or where a view was left (see here)
+  function showView(to) {
+    const view = to.view;
+    if (document.body.classList.contains("insettings")) closeSettings();
     S.view = view;
+    if (isRoot(view)) S.tab = isHome(view) ? "all" : view === "podcasts" || view === "music" ? "listen" : view;
+    if (view === "podcasts" || view === "music") { try { localStorage.setItem("listen", view); } catch (e) { /* fine */ } }
+    S.starTag = to.tag || (view === "starred" && S.nextTag) || "";
+    S.nextTag = "";
+    S.ptab = to.ptab || "posts";
+    S.query = to.query || "";
+    $("search").value = S.query;
+    $("search-btn").setAttribute("aria-pressed", !!S.query && view !== "explore");
     S.current = null;
     document.body.classList.remove("reading");
     stopPlayer();
@@ -4548,12 +5105,27 @@
     markActiveNav();
     document.body.classList.toggle("inmusic", view === "music");
     if (view !== "music") Music.leave();
-    // In Music, the big button shuffles all your songs
-    $("tab-clear").setAttribute("aria-label", view === "music" ? "Shuffle all songs" : "Mark everything here as read and hide it");
-    $("tab-clear").innerHTML = view === "music" ? '<svg viewBox="0 0 24 24"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg>' : '<svg viewBox="0 0 24 24"><path d="m3 13 4 4L17 7M10 16l1 1L21 7"/></svg>';
-    if (view === "music") Music.show(); else renderList();
+    // In Music, the middle button shuffles all your songs
+    const mid = $("tab-clear");
+    mid.setAttribute("aria-label", view === "music" ? "Shuffle all songs" : "Mark everything here as read and hide it");
+    mid.title = view === "music" ? "Shuffle all" : "Mark all read";
+    mid.innerHTML = view === "music" ? svgIcon('<path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/>') : svgIcon('<path d="m3 13 4 4L17 7M10 16l1 1L21 7"/>');
+    if (view === "music") { mid.disabled = false; listenTabs($("m-viewtabs")); Music.show(); }
+    else {
+      renderList();
+      const tl = $("timeline");
+      if (to.top) {
+        // Back where it was left: the same post at the same height (posts may have come in above it)
+        const at = to.key ? S.shown.indexOf(cardKey(to.key)) : -1;
+        while (S.rendered < S.shown.length && (at >= 0 ? S.rendered <= at : tl.scrollHeight - tl.clientHeight < to.top)) renderMore();
+        const row = at >= 0 && rowOf(to.key);
+        tl.scrollTop = to.top;
+        if (row) tl.scrollTop += row.getBoundingClientRect().top - tl.getBoundingClientRect().top - to.off;
+      }
+    }
     closeDrawer();
   }
+  $("view-back").onclick = () => { if (trail.length && depth === trail.length) history.back(); else selectView(S.tab === "listen" ? "listen" : S.tab); };
 
   function openDrawer() {
     document.body.classList.add("drawer");
@@ -4563,7 +5135,7 @@
   function closeDrawer() {
     if (!document.body.classList.contains("drawer")) return;
     document.body.classList.remove("drawer");
-    if (history.state && history.state.drawer) history.back();
+    if (history.state && history.state.drawer) stepBack();
   }
 
   // Popups (every <dialog>: menus, questions, the X account card…) get a step in the history while open, so Back
@@ -4580,7 +5152,7 @@
     setTimeout(() => {
       if (!dialogStep || document.querySelector("dialog[open]")) return;
       dialogStep = false;
-      if (history.state && history.state.dialog) { dialogBack = true; history.back(); }
+      if (history.state && history.state.dialog) { dialogBack = true; stepBack(); } else settleHistory();
     }, 0);
   }, true);
   function closeDialogs() {
@@ -4594,18 +5166,22 @@
   }
 
   addEventListener("popstate", () => {
-    if (dialogBack) { dialogBack = false; return; }     // our own step back after a popup closed: nothing else to do
-    if (closeDialogs()) return;
-    if (LB.closing) { LB.closing = false; return; }
-    if (!$("lightbox").hidden) return closeLightbox(true);
-    if (document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return; }
-    if (document.body.classList.contains("reading")) return closeArticle();
-    if (Music.back()) return;
+    stepping = false;
+    if (dialogBack) { dialogBack = false; return viewBack(); }     // our own step back after a popup closed: nothing else to do
+    if (dropping) return viewBack();
+    if (closeDialogs()) return settleHistory();
+    if (LB.closing) { LB.closing = false; return settleHistory(); }
+    if (!$("lightbox").hidden) { closeLightbox(true); return settleHistory(); }
+    if (document.body.classList.contains("drawer")) { document.body.classList.remove("drawer"); return settleHistory(); }
+    if (document.body.classList.contains("reading")) { closeArticle(); return settleHistory(); }
+    if (Music.back()) return settleHistory();
     if (document.body.classList.contains("insettings")) {
       // Back from a settings page: to the main settings page
       if (setPage && !(history.state && history.state.setpage)) { setPage = ""; renderSettings(); return; }
       closeSettings();
+      return settleHistory();
     }
+    viewBack();
   });
 
   // ---------- Settings ----------
@@ -4712,7 +5288,7 @@
         ]);
         section("", [
           row("Today digest", "The last 24 hours: up to 3 posts from each feed", { go: () => selectView("today") }),
-          groupNames().length ? row("Groups tab", "Which groups appear in the Groups tab", { value: tabGroups().length + " of " + groupNames().length, go: () => openGroupsDialog() }) : null
+          groupNames().length ? row("Groups on Home", "Which groups get a tab at the top of Home", { value: tabGroups().length + " of " + groupNames().length, go: () => openGroupsDialog() }) : null
         ]);
       },
       health() {
@@ -4889,7 +5465,7 @@
           ["Starred", c.starred, "m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z", () => selectView("starred")],
           ["Read later", c.later, "M7 3.5h10a1 1 0 0 1 1 1V20l-6-4-6 4V4.5a1 1 0 0 1 1-1z", () => selectView("later")],
           ["Liked songs", Music.likedCount(), "M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM20 16a3 3 0 1 1-3-3 3 3 0 0 1 3 3z", () => { Music.openTab("liked"); selectView("music"); }],
-          ["Saved searches", smartList().length, "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM20 20l-4.2-4.2", () => { closeSettings(); openDrawer(); }]
+          ["Saved searches", smartList().length, "M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM20 20l-4.2-4.2", () => selectView("explore")]
         ]) {
           const b = el("button", "setlibtile");
           b.type = "button";
@@ -5058,7 +5634,7 @@
   function openAddDialog() {
     closeDrawer();
     $("add-url").value = "";
-    $("add-group").value = S.view.startsWith("group:") ? S.view.slice(6) : S.view === "groups" ? currentGroup() : "";
+    $("add-group").value = S.view.startsWith("group:") ? S.view.slice(6) : "";
     $("add-podcast").checked = S.view === "podcasts";
     $("add-pod-row").hidden = S.view !== "podcasts";
     addState.input = "";
@@ -5345,15 +5921,7 @@
   $("feed-cancel").onclick = () => $("feed-dialog").close();
   // "Only show in its group" makes sense once the feed has a group
   $("feed-group").addEventListener("input", () => { $("feed-grouponly-row").hidden = !$("feed-group").value.trim(); });
-  $("feed-delete").onclick = async () => {
-    if (!editing) return;
-    const f = editing;
-    const r = await ask({ title: "Unsubscribe from " + f.title + "?", text: "Its saved posts (including starred ones) will be removed.", ok: "Unsubscribe", danger: true });
-    if (r.action !== "ok") return;
-    $("feed-dialog").close();
-    await removeFeed(f.id);
-    toast("Unsubscribed from " + f.title);
-  };
+  $("feed-delete").onclick = () => { if (editing) unfollow(editing); };
   for (const d of document.querySelectorAll("dialog")) d.addEventListener("click", (e) => { if (e.target === d) d.close(); });
 
   // ---------- OPML ----------
@@ -5411,7 +5979,7 @@
     else document.documentElement.dataset.theme = t;
     $("theme-btn").textContent = "Theme: " + t.charAt(0).toUpperCase() + t.slice(1);
     const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-    for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#0a0a16" : "#eef0fa";
+    for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#0c0e11" : "#ffffff";
   }
   $("theme-btn").onclick = () => {
     S.settings.theme = THEMES[(THEMES.indexOf(S.settings.theme) + 1) % THEMES.length];
@@ -5502,13 +6070,13 @@
     if (e.target.closest(".quote")) return openQuote(on);
     if (e.target.closest("a, .player")) return;   // links and the player handle themselves
     const goto = e.target.closest("[data-view]");
-    if (goto) return selectView(goto.dataset.view);
+    if (goto) return goto.dataset.view === S.view ? openArticle(on.key) : selectView(goto.dataset.view);
     const act = e.target.closest(".pact");
     if (act) {
       if (act.classList.contains("star")) setStar(it, !it.star);
       else if (act.classList.contains("later")) setLater(it, !it.later, true);
-      else if (act.classList.contains("read")) setRead(it, cardUnread(it.key));
       else if (act.classList.contains("share")) share(it);
+      else postMenu(it);
       return;
     }
     const cell = e.target.closest(".pgallery .cell");
@@ -5523,7 +6091,7 @@
   $("menu-btn").onclick = openDrawer;
   $("scrim").onclick = closeDrawer;
   function refreshView() {
-    const feeds = S.view.startsWith("feed:") ? [feedById(S.view.slice(5))].filter(Boolean) : S.view === "groups" ? groupFeeds(currentGroup()) : S.view.startsWith("group:") ? groupFeeds(S.view.slice(6)) : S.view === "podcasts" ? S.feeds.filter(f => f.podcast) : S.feeds;
+    const feeds = S.view.startsWith("feed:") ? [feedById(S.view.slice(5))].filter(Boolean) : S.view.startsWith("group:") ? groupFeeds(S.view.slice(6)) : S.view === "podcasts" ? S.feeds.filter(f => f.podcast) : S.feeds;
     if (!feeds.length) { endPull(); return openAddDialog(); }
     // Each feed / account once every REFRESH_EVERY minutes; one whose last refresh failed can be tried again now
     const mins = refreshWait(feeds);
@@ -5601,19 +6169,30 @@
   function showSearch(on) {
     $("search-box").hidden = !on;
     $("search-btn").setAttribute("aria-pressed", on);
-    if (on) { $("timeline").scrollTop = 0; $("search").focus(); }
+    if (on) { if (S.view.startsWith("feed:")) S.ptab = "posts"; renderList(); $("timeline").scrollTop = 0; $("search").focus(); }
     else if (S.query) { $("search").value = ""; S.query = ""; renderList(); }
   }
   $("search-btn").onclick = () => showSearch($("search-box").hidden);
   $("tabs").addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
-    if (b.dataset.view) { if (b.dataset.view === S.view) $("timeline").scrollTo({ top: 0, behavior: "smooth" }); else selectView(b.dataset.view); }
-    else if (b.id === "tab-clear") markAllRead();
+    if (b.id === "tab-clear") return markAllRead();
+    const tab = b.dataset.tab, now = tab === "listen" ? S.view === "podcasts" || S.view === "music" : tab === "all" ? isHome(S.view) : S.view === tab;
+    if (!now || document.body.classList.contains("insettings")) return selectView(tab);
+    // The tab you're on: up to the top, then (on a group) back to All
+    const sc = S.view === "music" ? $("m-scroll") : $("timeline");
+    if (sc.scrollTop < 1 && tab === "all" && S.view !== "all") selectView("all"); else sc.scrollTo({ top: 0, behavior: "smooth" });
   });
-  // Phone: the accounts you follow, from the top bar
-  for (const id of ["feeds-top", "m-feeds", "m-menu-btn"]) $(id).onclick = openDrawer;
+  $("m-menu-btn").onclick = openDrawer;
+  $("alerts-top").onclick = async () => {
+    const f = viewFeed();
+    if (!f) return alertsMenu();
+    if (await setNotify(f, !f.notify)) { renderBar(); toast(f.notify ? "You'll be alerted when " + f.title + " posts" : "No more alerts from " + f.title); }
+  };
+  $("view-more").onclick = () => { const f = viewFeed(); if (f) feedMenu(f); };
 
+  // On an account's page the box comes from its ⋯: left empty, it goes again
+  $("search").addEventListener("blur", () => setTimeout(() => { if (viewFeed() && !$("search").value && !$("search-box").hidden) showSearch(false); }, 200));
   let searchTimer = 0;
   $("search").addEventListener("input", (e) => {
     clearTimeout(searchTimer);
@@ -5782,6 +6361,7 @@
         it = { ...data, read: true, readAt: 0, star: true, seen: Date.now(), pos: 0, dur: 0, watched: false };
         if (!it.note) delete it.note;
         if (!it.tags || !it.tags.length) delete it.tags;
+        if (!it.hl || !it.hl.length) delete it.hl;
         delete it.starredAt;
         S.items.set(key, it);
         saveItems([it]);
@@ -5790,11 +6370,12 @@
         return;
       }
       if (it && star && data) {
-        // Note and tags edited on another device
-        const note = data.note || "", tags = data.tags || [];
-        if (note !== (it.note || "") || JSON.stringify(tags) !== JSON.stringify(it.tags || [])) {
+        // Note, tags and highlights edited on another device (an app from before highlights sends none: ours stay)
+        const note = data.note || "", tags = data.tags || [], hl = data.hl || it.hl || [];
+        if (note !== (it.note || "") || JSON.stringify(tags) !== JSON.stringify(it.tags || []) || JSON.stringify(hl) !== JSON.stringify(it.hl || [])) {
           if (note) it.note = note; else delete it.note;
           if (tags.length) it.tags = tags; else delete it.tags;
+          if (hl.length) it.hl = hl; else delete it.hl;
           saveItems([it]);
           if (it.star) { const row = document.querySelector('.post[data-key="' + CSS.escape(it.key) + '"]'); if (row) row.replaceWith(itemRow(it)); }
         }
@@ -5815,6 +6396,8 @@
   };
 
   async function start() {
+    // Reloaded in the middle of something: this is where Back leaves from now
+    if (history.state) history.replaceState(null, "");
     try {
       const [feeds, settings, items] = await Promise.all([Store.get("feeds"), Store.get("settings"), Store.allItems()]);
       S.feeds = feeds || [];
