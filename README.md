@@ -339,7 +339,7 @@ account (`auth_token` and `ct0`, from a computer's browser: F12 → Application 
   extras that only Nitter gives (reply labels, video lookups for older posts) are skipped.
   Pausing Discord keeps its bot token and channels.
 - **Same posts, no duplicates:** `Parse.xTimeline` turns X's answer into Nitter's markup (text, pictures, quotes, polls,
-  reposts, replies), keyed by X post id. Videos and GIFs come with their file, so they play without Nitter.
+  reposts, replies), keyed by X post id. The names and pictures of reposted and quoted accounts come with it too. Videos and GIFs come with their file, so they play without Nitter.
 - **Limits:** X allows an account a few dozen timeline reads per 15 minutes. BT Feeder reads what fits and sends
   the rest to Nitter; when the limit is reached or X refuses the cookies, it pauses the session for a while.
   X may also hand out a new `ct0`: it's saved automatically.

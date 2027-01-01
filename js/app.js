@@ -225,7 +225,7 @@
     const lim = S.xLimit;
     if (lim && Date.now() < lim.reset) use = list.slice(0, Math.max(0, lim.remaining - 2));
     const left = list.filter(f => !use.includes(f));
-    let issue = "";
+    let issue = "", met = false;
     for (let s = 0; s < use.length; s += 20) {
       const chunk = use.slice(s, s + 20), answered = new Set();
       try {
@@ -236,6 +236,7 @@
           const parsed = r.ok ? Parse.xTimeline(r.body, f.x) : null;
           if (parsed && parsed.items.length) {
             if (r.id) f.xid = r.id;
+            if (learnProfiles(parsed.people)) met = true;
             return done(f, { ok: true, parsed });
           }
           left.push(f);
@@ -249,6 +250,7 @@
       chunk.filter(f => !answered.has(f)).forEach(f => left.push(f));
       if (Date.now() < xPause) { left.push(...use.slice(s + 20)); break; }
     }
+    if (met) renderList(true);   // names and pictures for posts already in the list
     return { left, issue };
   }
 
@@ -3479,7 +3481,7 @@
         asked = true;
         try { await xapiCall(S.settings.xAuth, [{ handle: h, id: "" }], (x) => { r = x; }, "profile"); }
         catch (e) { why = e.message; }
-        if (r && r.ok) { got = Parse.xAccount(r.body); if (!got) why = "X's answer had no profile I could read"; }
+        if (r && r.ok) { got = Parse.xAccount(r.body); if (got && learnProfiles([{ handle: h, name: got.name, icon: got.icon }])) renderList(true); if (!got) why = "X's answer had no profile I could read"; }
         else if (r) why = r.error || "";
         if (r && r.status === 404) { const gone = { failed: why, at: Date.now() }; XB.set(k, gone); return gone; }
       }
@@ -3719,6 +3721,21 @@
       read: true,
       quoteAuthor: { handle: p.handle, name: p.name, id: p.id }
     });
+  }
+
+  // Names and pictures that came with X's own answers (who wrote a reposted or quoted post, an opened account card):
+  // no lookup needed for those. Returns whether any is new.
+  function learnProfiles(people) {
+    let fresh = false;
+    for (const p of people || []) {
+      const k = p.handle.toLowerCase(), had = XP.get(k);
+      xpWanted.delete(p.handle);
+      if (!p.name || (had && !had.failed && had.name === p.name && had.icon === p.icon && Date.now() - had.at < 86400000)) continue;
+      if (!had || had.failed || had.name !== p.name || had.icon !== p.icon) fresh = true;
+      XP.set(k, { name: p.name, icon: p.icon || "", at: Date.now() });
+    }
+    if (fresh) Store.set("xprofiles", Object.fromEntries(XP));
+    return fresh;
   }
 
   async function lookupProfiles() {
