@@ -207,8 +207,14 @@ The Firebase SDK (11.10.0) loads from www.gstatic.com only once someone signs in
   45 pages per call, only for posts with no picture, each post once. Answers are cached by Cloudflare for a week.
 - **Article HTML is cleaned** (`js/parse.js` → `sanitize`) before display, and the page's Content-Security-Policy
   blocks any script that isn't the app's own.
-- **Works as an installable app (PWA)**: `manifest.webmanifest` + `sw.js` (keeps the app's files for offline use).
-  When you change any app file, bump `VERSION` in `sw.js`.
+- **Works as an installable app (PWA)**: `manifest.webmanifest` + `sw.js`, which keeps the app's files on the device and
+  opens it from there without waiting for the network. A new version is fetched in the background and used from the next
+  start; "BT Feeder was updated" offers to reload right away. **When you change any app file, bump `VERSION` in `sw.js`**,
+  or devices keep the copy they have.
+- **Opens at once**: the posts at the top of Home are also kept apart (`first` in IndexedDB), so they're on screen before
+  the rest of the saved posts has been read. Taps made in that moment are answered as soon as it has. Feeds are worked
+  through in short slices as they come in, so scrolling stays smooth during a refresh.
+- **Its own fonts**: Inter and Source Serif 4 are in `fonts/` (SIL Open Font License); nothing is asked of Google Fonts.
 
 ## Videos and podcasts
 

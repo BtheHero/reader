@@ -14,6 +14,7 @@
   const STALE_MIN = 30;             // opening the reader refreshes feeds older than this
   const KEEP_PER_FEED = 300;        // older articles beyond this are dropped (starred ones are kept)
   const PAGE = 60;                  // articles rendered at a time in the list
+  const FIRST = 12;                 // ...and before the first look at it (the rest of the page follows right after)
   // X / Twitter accounts are read through Nitter servers. d420.net keeps a live list of them (it allows
   // browsers to read it directly). Only servers whose operators allow automated use are used, best first;
   // this list is also the fallback when d420.net can't be reached.
@@ -25,9 +26,29 @@
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
 
+  // Every saved post by its key, and by its feed (of): one feed's posts are found without going through all of them
+  class Posts extends Map {
+    constructor() { super(); this.feeds = new Map(); }
+    set(key, it) {
+      const old = this.get(key);
+      if (old && old.feedId !== it.feedId) this.delete(key);
+      let f = this.feeds.get(it.feedId);
+      if (!f) this.feeds.set(it.feedId, f = new Map());
+      f.set(key, it);
+      return super.set(key, it);
+    }
+    delete(key) {
+      const old = this.get(key);
+      if (old) this.feeds.get(old.feedId).delete(key);
+      return super.delete(key);
+    }
+    clear() { this.feeds.clear(); super.clear(); }
+    of(feedId) { const f = this.feeds.get(feedId); return f ? [...f.values()] : []; }
+  }
+
   const S = {
     feeds: [],               // [{ id, url, title, siteUrl, added, lastFetch, error }]
-    items: new Map(),        // key -> { key, feedId, id, title, link, date, author, html, image, video, read, star, seen, pos, dur, watched }
+    items: new Posts(),      // key -> { key, feedId, id, title, link, date, author, html, image, video, read, star, seen, pos, dur, watched }
     settings: { theme: "system", unreadOnly: true, hideShorts: false, markOnScroll: true },
     keep: new Set(),         // posts read since the last refresh / launch: they stay in view until then
     view: "all",             // "all", "group:<name>", "explore", "podcasts", "music", "you" (the tabs); "feed:<id>", "starred", "later",
@@ -40,7 +61,21 @@
     cards: new Map(),        // X conversations shown as one card: its key (its newest post) -> the keys of all its posts
     leads: new Map(),        // a post in such a card -> the card's key
     rendered: 0,
-    refreshing: false
+    refreshing: false,
+    opening: false           // only the first posts are in so far (see "Opening")
+  };
+
+  // Once what was just drawn is on screen (or soon, when the app isn't in front)
+  const afterPaint = (fn) => { let done = false; const go = () => { if (!done) { done = true; fn(); } }; requestAnimationFrame(() => setTimeout(go)); setTimeout(go, 150); };
+  const painted = () => new Promise(afterPaint);
+  // When nothing else is going on
+  const idle = window.requestIdleCallback ? (fn) => requestIdleCallback(fn, { timeout: 4000 }) : (fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 200);
+  // Long work in slices: awaited between its steps, this lets taps, scrolling and drawing through every 12 ms
+  let sliceEnd = 0;
+  const breathe = async () => {
+    if (document.hidden || performance.now() < sliceEnd) return;
+    await new Promise(r => setTimeout(r));
+    sliceEnd = performance.now() + 12;
   };
 
   const narrow = () => matchMedia("(max-width: 759px)").matches;
@@ -115,7 +150,7 @@
           let nl;
           while ((nl = buf.indexOf("\n")) >= 0) {
             const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
-            if (line.trim()) { const r = JSON.parse(line); done(idx[r.i], r); }
+            if (line.trim()) { await breathe(); const r = JSON.parse(line); done(idx[r.i], r); }
           }
           if (end) break;
         }
@@ -513,7 +548,7 @@
     const now = Date.now(), changed = [];
     let added = 0;
     // Alerts: new posts of a feed you get alerts for (not on its first fetch, when everything is new)
-    const alerting = feed.notify && [...S.items.values()].some(i => i.feedId === feed.id);
+    const alerting = feed.notify && S.items.of(feed.id).length > 0;
     const lang = feedLanguage(feed, parsed);
     parsed.items.forEach((p, i) => {
       if (!p.id && !p.link) return;
@@ -548,32 +583,39 @@
 
   // A feed that also sends some posts in another language (ESPN's soccer feed sends the same stories again
   // in Spanish): once a feed is clearly written in one language, posts in another are left out.
-  // feed.lang is set once, from at least 8 posts of which 80% agree; a feed that mixes languages never gets one.
-  const postLanguage = (p) => p.lang != null ? p.lang : (p.lang = Parse.language(p.title + ". " + Parse.plain(p.html, 600)));
+  // feed.lang is set once, from at least 8 of its newest 40 posts, of which 80% agree; a feed that mixes languages never gets one.
+  const langs = new WeakMap();
+  function postLanguage(p) {
+    let l = langs.get(p);
+    if (l == null) langs.set(p, l = Parse.language(p.title + ". " + Parse.plain(p.html, 600)));
+    return l;
+  }
   function feedLanguage(feed, parsed) {
     if (feed.lang) return feed.lang;
     if (feed.x || Parse.isReddit(feed.url) || YT_FEED.test(feed.url)) return "";
     const pick = (posts) => {
       const counts = {};
       let n = 0;
-      for (const p of posts) { const l = postLanguage({ title: p.title, html: p.html }); if (l) { counts[l] = (counts[l] || 0) + 1; n++; } }
+      for (const p of posts) { const l = postLanguage(p); if (l) { counts[l] = (counts[l] || 0) + 1; n++; } }
       const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
       return n >= 8 && top && top[1] >= 0.8 * n ? top[0] : "";
     };
     // What it has been in the past, else what this copy of the feed is
-    const known = [...S.items.values()].filter(i => i.feedId === feed.id);
-    const lang = pick(known.length >= 8 ? known : parsed.items);
+    const known = S.items.of(feed.id);
+    const lang = pick(known.length >= 8 ? known.slice().sort((a, b) => b.date - a.date).slice(0, 40) : parsed.items);
     if (!lang) return "";
     feed.lang = lang;
     // Posts in the other language that came in before: gone too (unless starred or saved for later)
-    const drop = known.filter(i => !i.star && !i.later && postLanguage({ title: i.title, html: i.html }) && postLanguage({ title: i.title, html: i.html }) !== lang).map(i => i.key);
+    const drop = known.filter(i => !i.star && !i.later && postLanguage(i) && postLanguage(i) !== lang).map(i => i.key);
     drop.forEach(k => S.items.delete(k));
     Store.deleteItems(drop);
     return lang;
   }
 
   function prune(feedId) {
-    const list = [...S.items.values()].filter(i => i.feedId === feedId).sort((a, b) => b.date - a.date);
+    const list = S.items.of(feedId);
+    if (list.length <= KEEP_PER_FEED) return;
+    list.sort((a, b) => b.date - a.date);
     const drop = list.slice(KEEP_PER_FEED).filter(i => !i.star && !i.later).map(i => i.key);
     drop.forEach(k => S.items.delete(k));
     Store.deleteItems(drop);
@@ -642,7 +684,7 @@
     // A picture most of a feed's posts share is the site's logo, not the article's: drop it, and remember it for the feed
     let feedsChanged = false;
     for (const f of feeds) {
-      const all = [...S.items.values()].filter(i => i.feedId === f.id && i.og);
+      const all = S.items.of(f.id).filter(i => i.og);
       const count = new Map();
       all.forEach(i => count.set(i.og, (count.get(i.og) || 0) + 1));
       for (const [src, c] of count) {
@@ -784,7 +826,8 @@
       saveFeeds();
       status("");
       const counted = [...S.newKeys];
-      const added = visibleNew(counted);
+      await breathe();
+      const added = counted.length ? visibleNew(counted) : 0;
       const failNote = (failed ? " · " + failed + " feed" + (failed === 1 ? "" : "s") + " failed" : "") +
         (fromDiscord ? " · " + fromDiscord + " X account" + (fromDiscord === 1 ? "" : "s") + " from Discord" : "") +
         (xIssue && !quiet ? " · X session: " + xIssue : "");
@@ -800,7 +843,9 @@
         toast((n ? n + " new podcast" + (n === 1 ? "" : "s") : "No new podcasts") + failNote + lateNote + waitNote);
       } else if (!quiet || added) toast((added ? added + " new post" + (added === 1 ? "" : "s") : "No new posts") + failNote + lateNote + waitNote);
       endPull();
+      await breathe();
       renderFeeds();
+      await breathe();
       if (!quiet) { S.keep.clear(); hideNewPill(); renderList(); }
       else if ($("timeline").scrollTop > 80 && !document.body.classList.contains("reading")) { if (added) showNewPill(added); }
       else renderList(true);
@@ -827,6 +872,7 @@
       queueOg([...S.newKeys].map(k => S.items.get(k)).filter(Boolean).sort((a, b) => b.date - a.date).slice(0, 2 * BATCH));
       podDurations();
       Alerts.flush();
+      setTimeout(() => idle(saveFirst), 1500);
     }
   }
 
@@ -1044,7 +1090,7 @@
   }
 
   async function removeFeed(id) {
-    const keys = [...S.items.values()].filter(i => i.feedId === id).map(i => i.key);
+    const keys = S.items.of(id).map(i => i.key);
     keys.forEach(k => S.items.delete(k));
     S.feeds = S.feeds.filter(f => f.id !== id);
     await Promise.all([Store.deleteItems(keys), saveFeeds()]);
@@ -1568,6 +1614,7 @@
   const isEpisode = (it, f) => !!it.video && it.video.kind === "youtube" && !it.ytLive && it.ytDur >= (f.podMin || 60) * 60;
   const hiddenShort = (it) => S.settings.hideShorts && it.video && it.video.short;
 
+  let drawing = 0;
   function renderList(keepScroll) {
     if (S.view === "music") return;   // the Music tab draws itself (music.js)
     // A page with a box to type in isn't redrawn under your fingers
@@ -1578,13 +1625,16 @@
     const v = viewCards();
     S.shown = v.list.map(i => i.key); S.cards = v.cards; S.leads = v.lead;
     S.rendered = 0;
+    const turn = ++drawing;
     readObserver.disconnect();
     ul.textContent = "";
     renderTop();
     renderBar();
     $("unread-btn").setAttribute("aria-pressed", S.settings.unreadOnly);
     $("unread-btn").title = S.settings.unreadOnly ? "Read posts hidden after a refresh: show them" : "Showing read posts: hide them";
-    renderMore();
+    renderMore(top ? PAGE : FIRST);
+    const rest = () => { if (turn !== drawing || S.view === "music" || S.rendered >= Math.min(PAGE, S.shown.length)) return; renderMore(FIRST); afterPaint(rest); };
+    if (!top) afterPaint(rest);
     const empty = $("empty");
     empty.hidden = S.shown.length > 0 || (!!PAGES[S.view] && !S.query) || (S.view.startsWith("feed:") && S.ptab === "pics");
     if (!empty.hidden) {
@@ -1747,7 +1797,7 @@
 
   const bios = new Map();      // accounts whose bio is being fetched
   function profile(top, f) {
-    const c = counts(), mine = [...S.items.values()].filter(i => i.feedId === f.id);
+    const c = counts(), mine = S.items.of(f.id);
     const box = el("div", "profile"), head = el("div", "pftop");
     const edit = el("button", "btn following", "Following");
     edit.type = "button";
@@ -1957,12 +2007,12 @@
     top.append(box, rows);
   }
 
-  function renderMore() {
+  function renderMore(n = PAGE) {
     const ul = $("items");
     const old = ul.querySelector(".sentinel");
     if (old) old.remove();
     const frag = document.createDocumentFragment();
-    const end = Math.min(S.shown.length, S.rendered + PAGE);
+    const end = Math.min(S.shown.length, S.rendered + n);
     for (let i = S.rendered; i < end; i++) {
       const it = S.items.get(S.shown[i]);
       if (S.view === "today") { const sec = digestSection(it), prev = i ? digestSection(S.items.get(S.shown[i - 1])) : null; if (sec !== prev) frag.append(el("li", "dayhead", sec)); }
@@ -3882,7 +3932,7 @@
   document.addEventListener("pointerdown", (e) => {
     const t = heldTarget(e);
     clearTimeout(holdTimer);
-    if (!t || e.button > 0) return;
+    if (!t || e.button > 0 || S.opening) return;
     holdAt = { x: e.clientX, y: e.clientY };
     holdTimer = setTimeout(() => accountMenu(t.dataset.xh), 550);
   });
@@ -4100,20 +4150,28 @@
   function topicWords(it) {
     let w = wordCache.get(it);
     if (w) return w;
-    const text = ((isMicro(it, feedById(it.feedId)) ? "" : it.title + " ") + Parse.plain((it.html || "").slice(0, 3000), 400)).replace(/https?:\/\/\S+|^R to @\w+:|^RT @\w+:/g, " ").toLowerCase();
-    w = new Set((text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).map(x => x.replace(/['’]s$/, "")).filter(x => (x.length > 2 || /^\d\d/.test(x)) && !COMMON.has(x)));
+    // (an X post's title only repeats its text; a title cut short ends in half a word)
+    const title = it.id && it.id.startsWith("x:") ? "" : (it.title || "").replace(/\S*…$/, "") + " ";
+    const text = (title + Parse.plain((it.html || "").slice(0, 3000), 400)).replace(/https?:\/\/\S+|^R to @\w+:|^RT @\w+:/g, " ").toLowerCase();
+    w = new Set();
+    for (let x of text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []) {
+      if (/['’]s$/.test(x)) x = x.slice(0, -2);
+      if ((x.length > 2 || /^\d\d/.test(x)) && !COMMON.has(x)) w.add(x);
+    }
     wordCache.set(it, w);
     return w;
   }
   // Their words are worked out ahead, a few at a time while nothing else is going on, so ⋯ opens at once
-  const idle = window.requestIdleCallback ? (fn) => requestIdleCallback(fn, { timeout: 4000 }) : (fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 200);
-  let warming = false;
-  function warmWords() {
+  let warming = false, warmTimer = 0;
+  function warmWords(now) {
     if (warming) return;
+    clearTimeout(warmTimer);
+    if (!now || S.refreshing || S.opening) { warmTimer = setTimeout(warmWords, 2500, true); return; }
     const since = Date.now() - 4 * 86400000, todo = [...S.items.values()].filter(i => i.date > since && !wordCache.has(i));
     if (!todo.length) return;
     warming = true;
     const go = (d) => {
+      if (S.refreshing) { warming = false; return warmWords(); }
       do { const i = todo.pop(); if (i) { topicWords(i); sameSubject(i); } } while (todo.length && d.timeRemaining() > 3);
       if (todo.length) idle(go); else warming = false;
     };
@@ -4138,19 +4196,19 @@
     const hide = hider(), near = [...S.items.values()].filter(i => Math.abs(i.date - it.date) < 3 * 86400000 && !hide(i));
     const often = new Map();
     for (const i of near) for (const w of topicWords(i)) often.set(w, (often.get(w) || 0) + 1);
-    const weight = (w) => Math.log(1 + near.length / (often.get(w) || 1));
-    const size = (words) => { let n = 0; for (const w of words) n += weight(w) ** 2; return Math.sqrt(n); };
+    const weight2 = (w) => Math.log(1 + near.length / (often.get(w) || 1)) ** 2;
+    const size = (words) => { let n = 0; for (const w of words) n += weight2(w); return Math.sqrt(n); };
     const mine = topicWords(it), mySize = size(mine), subject = sameSubject(it), found = new Map();
     for (const i of near) {
       if (i.feedId === it.feedId) continue;
       let score = 0;
-      if ([...sameSubject(i)].some(x => subject.has(x))) score = 2;
-      else {
-        const shared = [...topicWords(i)].filter(w => mine.has(w));
-        if (shared.length < 3) continue;
-        let n = 0;
-        for (const w of shared) n += weight(w) ** 2;
-        score = n / (mySize * size(topicWords(i)));
+      for (const x of sameSubject(i)) if (subject.has(x)) { score = 2; break; }
+      if (!score) {
+        const words = topicWords(i);
+        let shared = 0, n = 0;
+        for (const w of words) if (mine.has(w)) { shared++; n += weight2(w); }
+        if (shared < 3) continue;
+        score = n / (mySize * size(words));
         if (score < .2) continue;
       }
       const best = found.get(i.feedId);
@@ -6129,7 +6187,7 @@
   }
   function endPull() { $("ptr").classList.remove("spinning", "ready"); setPull(0, true); }
   const tl = $("timeline");
-  tl.addEventListener("touchstart", (e) => { pull = tl.scrollTop <= 0 && !S.refreshing ? { y: e.touches[0].clientY, d: 0 } : null; }, { passive: true });
+  tl.addEventListener("touchstart", (e) => { pull = tl.scrollTop <= 0 && !S.refreshing && !S.opening ? { y: e.touches[0].clientY, d: 0 } : null; }, { passive: true });
   tl.addEventListener("touchmove", (e) => {
     if (!pull) return;
     const d = e.touches[0].clientY - pull.y;
@@ -6184,7 +6242,7 @@
   function swipeStart(e) {
     swipe = null;
     const t = e.touches[0];
-    if (swapping || e.touches.length > 1 || t.clientX < 20 || t.clientX > innerWidth - 20) return;     // (the screen's edges: the phone's own Back)
+    if (S.opening || swapping || e.touches.length > 1 || t.clientX < 20 || t.clientX > innerWidth - 20) return;     // (the screen's edges: the phone's own Back)
     if (e.target.closest(".post.pod, .player, iframe, video, input, .mbar")) return;
     for (let n = e.target; n && n !== e.currentTarget; n = n.parentElement) if (n.scrollWidth > n.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(n).overflowX)) return;
     const tabs = topTabs();
@@ -6232,7 +6290,7 @@
       // A post taken off the page (the timeline was redrawn) reports itself as gone: that's not scrolling past
       if (!e.target.isConnected) continue;
       if (e.isIntersecting) { onScreen.add(key); continue; }
-      if (!onScreen.has(key) || !S.settings.markOnScroll || !e.rootBounds) continue;
+      if (S.opening || !onScreen.has(key) || !S.settings.markOnScroll || !e.rootBounds) continue;
       // Gone off the top (scrolled past), not off the bottom
       if (e.boundingClientRect.bottom <= e.rootBounds.top + 2) setRead(S.items.get(key), true);
     }
@@ -6324,7 +6382,7 @@
   });
 
   // Coming back to the app after a while counts as opening it again
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { wakeSnoozed(); refreshStale(); } });
+  document.addEventListener("visibilitychange", () => { if (S.opening) return; if (document.visibilityState === "visible") { wakeSnoozed(); refreshStale(); } else saveFirst(); });
 
   // ---------- Updating the Android app from inside it ----------
   // The app checks the build number published next to its APK (on launch, at most every 6 hours, and from
@@ -6376,28 +6434,61 @@
 
   // ---------- Start ----------
 
-  // X posts saved before video support don't know they're videos: work it out from their saved text
-  function upgradeSaved() {
-    for (const f of S.feeds) {
-      if (!f.x) continue;
-      // (and posts saved before polls were understood: their poll is taken out of the text)
-      const quoted = [...S.items.values()].filter(it => it.feedId === f.id && ((!it.quote && /<hr\s*\/?>\s*<blockquote>/i.test(it.html || "")) || /<b>\s*Poll\s*<\/b>/i.test(it.html || "") || (it.quote && /<b>\s*Poll\s*<\/b>/i.test(it.quote.html || ""))));
-      if (!quoted.length) continue;
-      Parse.xify({ items: quoted }, f.x);
-      saveItems(quoted);
-    }
+  function tidyNames() {
     let renamed = false;
     for (const f of S.feeds) {
       if (f.x && !f.customTitle && Parse.xName(f.title) && Parse.xName(f.title) !== f.title) { f.title = Parse.xName(f.title); renamed = true; }
     }
     if (renamed) { S.feeds.sort((a, b) => a.title.localeCompare(b.title)); saveFeeds(); }
+  }
+  // X posts saved before quotes, polls and videos were understood: worked out from their saved text, once per device
+  async function upgradeSaved() {
+    if (await Store.get("upgraded")) return;
+    let any = false;
     for (const f of S.feeds) {
       if (!f.x) continue;
-      const old = [...S.items.values()].filter(it => it.feedId === f.id && !it.video && /(Video|Gif)\s*(<br>\s*)?<img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb/i.test(it.html || ""));
-      if (!old.length) continue;
-      Parse.xify({ items: old }, f.x);
-      saveItems(old);
+      const old = S.items.of(f.id).filter(it => {
+        const h = it.html || "";
+        return (!it.quote && /<hr\s*\/?>\s*<blockquote>/i.test(h)) || /<b>\s*Poll\s*<\/b>/i.test(h) || (it.quote && /<b>\s*Poll\s*<\/b>/i.test(it.quote.html || "")) ||
+          (!it.video && /(Video|Gif)\s*(<br>\s*)?<img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb/i.test(h));
+      });
+      if (old.length) { Parse.xify({ items: old }, f.x); saveItems(old); any = true; }
+      await breathe();
     }
+    await Store.set("upgraded", 1);
+    if (any) renderList(true);
+  }
+
+  // ---------- Opening ----------
+  // Reading every saved post takes a moment, so the ones at the top of Home are also kept apart ("first"): they're on
+  // screen at once, and the rest joins them. Until then the app only scrolls: a tap waits, and then does what it would have.
+  function saveFirst() {
+    if (S.opening || !S.items.size) return;
+    const was = { view: S.view, query: S.query, keep: S.keep, current: S.current };
+    let first = [];
+    try {
+      Object.assign(S, { view: "all", query: "", keep: new Set(), current: null });
+      const v = viewCards();
+      first = v.list.slice(0, FIRST).flatMap(i => v.cards.get(i.key) || [i.key]).map(k => S.items.get(k)).filter(i => i && !i.virtual);
+    } finally { Object.assign(S, was); }
+    Store.set("first", first).catch(() => {});
+  }
+  let waitingTap = null;
+  window.addEventListener("keydown", (e) => { if (S.opening) e.stopImmediatePropagation(); }, true);
+  window.addEventListener("click", (e) => {
+    if (!S.opening || !e.isTrusted) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    const row = e.target.closest(".post"), path = [];
+    for (let n = e.target; row && n !== row; n = n.parentElement) path.unshift([...n.parentElement.children].indexOf(n));
+    waitingTap = { el: e.target, key: row && row.dataset.key, path };
+  }, true);
+  function lateTap() {
+    const t = waitingTap;
+    waitingTap = null;
+    if (!t) return;
+    // (the posts were drawn again since: the same spot on the same post)
+    const to = t.key ? t.path.reduce((n, i) => n && n.children[i], rowOf(t.key)) : t.el;
+    if (to && to.isConnected) to.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   }
 
   // What the account / sync module (account.js) can see and change
@@ -6407,7 +6498,7 @@
     getItems: () => S.items,
     async setFeeds(list, removedIds) {
       for (const id of removedIds || []) {
-        const keys = [...S.items.values()].filter(i => i.feedId === id).map(i => i.key);
+        const keys = S.items.of(id).map(i => i.key);
         keys.forEach(k => S.items.delete(k));
         await Store.deleteItems(keys);
         if (S.view === "feed:" + id) S.view = "all";
@@ -6487,36 +6578,39 @@
   async function start() {
     // Reloaded in the middle of something: this is where Back leaves from now
     if (history.state) history.replaceState(null, "");
+    const looks = () => { applyTheme(); applyShorts(); applyScrollRead(); applyPreviews(); applyBlocked(); applyMuted(); applyReddit(); applyDiscord(); applyXSession(); applyInvidious(); applyYtKey(); applyReading(); };
     try {
-      const [feeds, settings, items] = await Promise.all([Store.get("feeds"), Store.get("settings"), Store.allItems()]);
+      const [feeds, settings, first, xp, xr] = await Promise.all(["feeds", "settings", "first", "xprofiles", "xreplies"].map(k => Store.get(k)));
       S.feeds = feeds || [];
       S.settings = { ...S.settings, ...(settings || {}) };
       // Settings saved before "read posts leave on refresh" existed: turn the new behaviour on once
       if ((S.settings.v || 0) < 2) { S.settings.unreadOnly = true; S.settings.markOnScroll = true; S.settings.v = 2; saveSettings(); }
       // Once: re-read X accounts, so posts saved before quotes were understood get their quote (and its video)
       if ((S.settings.v || 0) < 3) { S.settings.v = 3; saveSettings(); for (const f of feeds || []) if (f.x) f.lastFetch = 0; }
+      for (const [k, v] of Object.entries(xp || {})) XP.set(k, v);
+      for (const [k, v] of Object.entries(xr || {})) XR.set(k, v);
+      tidyNames();
+      looks();
+      // The posts kept for this first, then everything
+      for (const it of first || []) if (feedById(it.feedId)) S.items.set(it.key, it);
+      if (S.items.size) {
+        S.opening = true;
+        renderList();
+        await painted();
+      }
+      const items = await Store.allItems();
+      S.items.clear();
       for (const it of items) S.items.set(it.key, it);
-      for (const [k, v] of Object.entries((await Store.get("xprofiles")) || {})) XP.set(k, v);
-      for (const [k, v] of Object.entries((await Store.get("xreplies")) || {})) XR.set(k, v);
-      upgradeSaved();
     } catch (e) {
+      looks();
       status("This browser won't let BT Feeder save anything (private mode?). Feeds will be forgotten when you close it.", true);
     }
-    applyTheme();
-    applyShorts();
-    applyScrollRead();
-    applyPreviews();
-    applyBlocked();
-    applyMuted();
-    applyReddit();
-    applyDiscord();
-    applyXSession();
-    applyInvidious();
-    applyYtKey();
-    applyReading();
+    const opened = S.opening;
+    S.opening = false;
     wakeSnoozed();
+    renderList(opened);
+    await painted();
     renderFeeds();
-    renderList();
     podDurations();
     Alerts.sync();
     refreshStale();
@@ -6531,7 +6625,16 @@
     if (opening) openFromOutside(opening);
     Music.init({ el, toast, ask, fetchBatch, tellApp, selectMusic: () => selectView("music"), sleepAtEnd, sleepMenu, sleepLabel,
       stopOthers: () => { stopPlayer(); if (Pod.item) $("pb-close").click(); } });
+    lateTap();
+    idle(() => upgradeSaved().catch(() => {}));
+    setTimeout(() => idle(saveFirst), 5000);      // (also saved after a refresh, and when you leave the app)
     if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+  // The app opens from the copy saved on the device (sw.js). When a newer one has come in behind it, say so: it's used
+  // from the next start, or right away with Reload
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+    const say = () => S.refreshing || $("toast").classList.contains("show") ? setTimeout(say, 1500) : toast("BT Feeder was updated", "Reload", () => location.reload());
+    navigator.serviceWorker.addEventListener("controllerchange", () => setTimeout(say, 500), { once: true });
   }
   start();
 })();
