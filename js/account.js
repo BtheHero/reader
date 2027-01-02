@@ -38,8 +38,9 @@ const Account = (() => {
 
   // ---------- Loading Firebase ----------
 
-  async function load() {
-    if (fb) return fb;
+  let loading = null;
+  const load = () => loading || (loading = loadOnce().catch(e => { loading = null; throw e; }));
+  async function loadOnce() {
     const [app, authM, fs] = await Promise.all([import(SDK + "firebase-app.js"), import(SDK + "firebase-auth.js"), import(SDK + "firebase-firestore.js")]);
     fb = { ...app, ...authM, ...fs };
     const firebaseApp = fb.initializeApp(FIREBASE_CONFIG);
@@ -65,7 +66,8 @@ const Account = (() => {
     $("account-btn").onclick = openDialog;
     render();
     // Only load Firebase straight away if this device was signed in (it restores the session)
-    if (await Store.get("signedIn")) load().catch(() => setStatus("offline"));
+    // (once the timeline is up: it's a lot of code to start)
+    if (await Store.get("signedIn")) setTimeout(() => load().catch(() => setStatus("offline")), 800);
   }
 
   // ---------- Sign in / out ----------
@@ -327,7 +329,7 @@ const Account = (() => {
   async function writeReads(feedId) {
     if (!user) return;
     const m = {};
-    for (const it of api.getItems().values()) if (it.feedId === feedId && it.readAt) m[hash(it.id || it.link)] = it.read ? it.readAt : -it.readAt;
+    for (const it of api.getItems().of(feedId)) if (it.readAt) m[hash(it.id || it.link)] = it.read ? it.readAt : -it.readAt;
     const remote = remoteReads.get(feedId) || {};
     const ref = fb.doc(db, "users", user.uid, "reads", feedId);
     if (Object.keys(remote).length > 1500) {
